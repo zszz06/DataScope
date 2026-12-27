@@ -1006,8 +1006,43 @@ dialog:has(.large) {
 }
 
 dialog::backdrop {
-    background: #11223854;
-    backdrop-filter: blur(3px)
+    background: #11223854
+}
+
+/* Keep the source picker and footer still while the fields change. */
+dialog[open]:has(#taskForm) {
+    display: flex;
+    flex-direction: column;
+    height: min(560px, 92dvh);
+    overflow: hidden
+}
+
+#taskForm {
+    flex: 1;
+    align-content: start;
+    overflow: auto;
+    padding: 2px;
+    gap: 12px;
+    scrollbar-gutter: stable
+}
+
+#taskForm:not([data-mode="0"]) .bili-only,
+#taskForm:not([data-mode="1"]) .general-only,
+#taskForm:not([data-mode="2"]) .web-only,
+#taskForm[data-mode="2"] .file-only,
+#webPreview:empty,
+#taskForm .warn:empty {
+    display: none
+}
+
+.task-options {
+    display: grid;
+    grid-template-columns: 3fr 2fr;
+    gap: 12px
+}
+
+#webPreview {
+    overflow-wrap: anywhere
 }
 
 dialog h2 {

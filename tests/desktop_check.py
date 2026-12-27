@@ -9,6 +9,43 @@ from datascope.service import Service
 
 SCRIPT = """
 (async () => {
+    go(1)
+    newTask()
+    const dialog = $('pop'), mode = $('mode'), name = $('tname')
+    const position = () => JSON.stringify([dialog.getBoundingClientRect(),mode.getBoundingClientRect()])
+    const initial = position()
+    name.value = '新建测试'
+    $('biliUrl').value = 'BV123'
+    mode.focus()
+    function switchSource(value) {
+        mode.value = value
+        mode.dispatchEvent(new Event('change'))
+        if (!dialog.open || mode !== $('mode') || document.activeElement !== mode
+            || name !== $('tname') || name.value !== '新建测试' || initial !== position())
+            throw Error('Task dialog moved, lost focus or replaced fields')
+        if (!!$('sourceUrl').offsetWidth !== (value === 2)
+            || !!$('biliUrl').offsetWidth !== (value === 0))
+            throw Error('Incorrect source fields')
+    }
+    switchSource(2)
+    $('sourceUrl').value = 'https://example.org/'
+    $('webSelector').value = '.web'
+    $('freq').value = 60
+    $('consent').checked = true
+    const web = taskParams(true)
+    if (web.freq !== 60 || web.selector !== '.web' || web.url !== 'https://example.org/')
+        throw Error('Web parameters')
+    switchSource(1)
+    if (taskParams(false).url || taskParams(false).freq || taskParams(false).selector === '.web')
+        throw Error('Web settings leaked into file import')
+    switchSource(0)
+    if (taskParams(false).url !== 'BV123') throw Error('Bilibili source lost')
+    switchSource(2)
+    if ($('consent').checked) throw Error('Consent carried over')
+    closePop()
+    importDialog()
+    if ($('tname').value || $('mode').value !== '1') throw Error('Old draft retained')
+    closePop()
     await demo()
     const total=s.db.length
     if (total<100) throw Error("no sample")

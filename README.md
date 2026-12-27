@@ -46,13 +46,13 @@ uv run --locked python tests/desktop_check.py
 
 Windows 可运行 `./check.ps1`。Git 钩子使用系统模式，请保持项目虚拟环境在 PATH 首位，或使用 `uv run git commit` 和 `uv run git push`。提交前检查 Ruff，推送前还运行离线单元测试。CI 在 push 和 pull_request 后使用 Windows 执行检查、测试、桌面自检以及制品构建。
 
-单元测试使用临时目录和本地样本，覆盖格式解析、情感规则、历史记录、重复导入、监控失败、迁移恢复及关闭 AI 的行为。桌面检查需要可用的 Qt WebEngine 环境，测试页面切换、数据选择、报告、图表和重启后的持久化。未覆盖各类显卡驱动、实际长期监控和第三方在线服务。
+单元测试使用临时目录和本地样本，覆盖格式解析、情感规则、历史记录、重复导入、监控失败、迁移恢复及关闭 AI 的行为。桌面检查需要可用的 Qt WebEngine 环境，测试采集弹窗切换来源时的布局、焦点与字段隔离，以及页面切换、数据选择、报告、图表和重启后的持久化。未覆盖各类显卡驱动、实际长期监控和第三方在线服务。
 
 ## 构建和目录
 
 ```powershell
 uv build --no-sources
-./build_windows.ps1 -OutputRoot "$env:LOCALAPPDATA\DataScope\Release-0.1.0"
+./build_windows.ps1 -OutputRoot "$env:LOCALAPPDATA\DataScope\Release-0.1.1"
 ```
 
 请使用新的输出目录。构建脚本生成目录版 EXE，运行启动检查后在 dist 下生成 ZIP。Python wheel 包含界面文件，安装后运行 `python -m datascope`。
