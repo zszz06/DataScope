@@ -1,20 +1,65 @@
-# OSSDT-26 · 开源软件开发与技术大作业
+# DataScope
 
-[返回项目总览](../PROJECTS.md) · [查看课程要求与评分标准](https://github.com/USTB-SE-Course/OSSDT-26/blob/main/projects/README.md)
+DataScope 是一款 Windows 本地中文评论分析应用。把获准使用的评论文件拖到电脑上的任意目录，通过“导入评论”选取文件，即可查看情感分布、讨论主题、代表原评和时间趋势。分析可以离线运行，默认关闭外部 AI。
 
-**当前状态**　🟡 待选题。2026-12-24 创建本地目录，尚未开始开发。
+## 运行
 
-## 选题讨论
+面向 Windows 10/11 x64。使用免安装包时，请完整解压到本地用户目录，双击 DataScope.exe，保留同级的 _internal 目录。不要直接在压缩包中启动。
 
-- 哪类用户在什么情境下遇到了什么问题？
-- 用户提供什么输入，经过哪些操作，最终能得到什么结果？
-- 第一版需要哪些相互关联的功能？哪些功能可以留到以后？
-- 如何用一个可复现的示例演示完整流程，并验证边界和异常情况？
+源码运行需要 Python 3.12 和 uv。建议把环境放在本地用户目录，尤其是在多盘符机器或 Qt 子进程启动失败时。PowerShell 中进入项目目录，运行以下命令。
 
-## 交付要求摘要
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA 'DataScope\build-env'
+uv sync --locked --group dev
+uv run --locked python -m datascope
+```
 
-- 独立选题，使用新的公开 GitHub 仓库，按实际开发过程提交。不得直接复用 Assignment 3、4 的指定项目。
-- 使用 `uv` 和 `pyproject.toml` 管理依赖，提供自动化测试和代码质量检查。
-- 使用 GitHub Actions 自动执行测试与检查，保留成功运行记录。
-- 提供开源许可证、安装与使用说明、完整示例，实际验证交付方式。
-- 在课程仓库中通过 PR 仅提交个人 Markdown 报告，说明主要开发阶段、验证结果及 AI 辅助与人工核查情况。
+首次打开默认使用当前用户的本地应用数据目录。在“设置 → 数据与存储”可选择新目录、打开已有库、创建备份、将库迁移到其他目录。迁移保留原库，目标有同名库时中止。一次仅打开一个工作区，尽量避开同步盘。程序使用 SQLite，不另装数据库服务。
+
+## 五分钟离线示例
+
+1. 首次启动选择“载入示例数据”。生成三个标记为示例的合成任务，共 3 个视频主题的评论，保存在当前工作区。建议单独建立示例工作区。
+2. 在“数据中心”搜索“掉帧”，勾选若干原评，点击“分析选中评论”。在“评论洞察”切换话题、代表评论和关键词，点击原文可更正情感。
+3. “图表工作室”选择情感环形图并保存配置。进入“分析报告”生成快照，导出 Markdown 或 PDF。重启后可重新打开已保存的报告。
+4. 也可以在空白工作区导入 [三条样本](examples/comments.csv)。首次应新增 3 条，再次导入同一路径应新增 0 条。正面、中性、负面各 1 条，点赞数 6、12、18，平均值与中位数均为 12。
+
+## 数据来源和统计口径
+
+- CSV 支持 UTF-8、带 BOM 的 UTF-8 和 GB18030。JSON 支持对象数组和含 data.replies 的嵌套评论，支持楼中楼。正文用“评论”、text、message 或 content.message。选填评论编号、时间、点赞、主题、情感、父评论。时间采用 ISO 8601 或秒、毫秒时间戳，无时区时按北京时间解释。单批上限 8 MiB、20,000 条。
+- B 站视频、动态或图文链接作为来源标记，与使用者有权使用的导出文件关联。当前版本没有实现凭链接直接获取 B 站评论。使用数据前请核对[平台使用规则](https://open.bilibili.com/agreement/developer-service)。
+- 静态网页采集仅用于允许自动访问的页面。输入最终 URL 和 CSS 选择器，预览后保存。网页用 data-id、id 或文本匹配，datetime 属性作为发表时间。仅处理当前 HTML，不执行第三方脚本，不跟随跳转或登录。定时采集只在应用打开且对应工作区处于活动状态时运行。可启用托盘。不要在 URL 中填写密钥。
+- 相同来源内优先按评论编号去重，正文或点赞变动记录历史版本。无标识时以正文、时间、父评论和重复序号估计，内容变化可能视作新记录。不同任务间没有自动合并评论。可在数据中心导出 CSV、JSON，移入回收站或恢复。永久删除不会修改早先的报告或备份。
+- 情感优先采用有效导入标注，缺失时使用词典、否定规则及待判断分类。主题优先采用导入标签、领域关键词，其他有内容文本采用 jieba 分词、TF-IDF 与球面 K-means。代表评论按主题和情感优先选择组内中心候选，使用 MMR 降低重复。筛选后无对应候选时回退到一条有效原文。算法没有经过真实领域标注集的准确率评测，反讽、混合观点和小样本请人工复核。
+- 日期锚点为当前库中最新的有效发表日期。缺时间记录可用于内容分析，不计入按日变化。缺失点赞不进入相关系数计算。趋势图中的零仅表示当前样本未记录到评论，不能证明实际没有人发言。分析按评论数统计，不按独立账号。当前实现从本地读取整个工作区再筛选，大型数据集可能较慢。
+- AI 助手可选。启用前在系统环境设置 DATASCOPE_AI_URL（完整 HTTPS Chat Completions 地址）、DATASCOPE_AI_MODEL 和 DATASCOPE_AI_KEY，并重启。在设置中启用后，仅主动提交的提示词和图表选项发往服务，模型只能选择现有图表类型。请勿把敏感信息写入提示词。开发和测试不要求提供密钥。
+
+## 测试与提交
+
+```powershell
+uv run --locked pre-commit install --hook-type pre-commit --hook-type pre-push
+uv run --locked pre-commit run --all-files
+uv run --locked ruff check src tests
+uv run --locked ruff format --check src tests
+uv run --locked python -m pytest -q
+uv run --locked python tests/desktop_check.py
+```
+
+Windows 可运行 `./check.ps1`。Git 钩子使用系统模式，请保持项目虚拟环境在 PATH 首位，或使用 `uv run git commit` 和 `uv run git push`。提交前检查 Ruff，推送前还运行离线单元测试。CI 在 push 和 pull_request 后使用 Windows 执行检查、测试、桌面自检以及制品构建。
+
+单元测试使用临时目录和本地样本，覆盖格式解析、情感规则、历史记录、重复导入、监控失败、迁移恢复及关闭 AI 的行为。桌面检查需要可用的 Qt WebEngine 环境，测试页面切换、数据选择、报告、图表和重启后的持久化。未覆盖各类显卡驱动、实际长期监控和第三方在线服务。
+
+## 构建和目录
+
+```powershell
+uv build --no-sources
+./build_windows.ps1 -OutputRoot "$env:LOCALAPPDATA\DataScope\Release-0.1.0"
+```
+
+请使用新的输出目录。构建脚本生成目录版 EXE，运行启动检查后在 dist 下生成 ZIP。Python wheel 包含界面文件，安装后运行 `python -m datascope`。
+
+- `src/datascope/app.py` 包含 Qt 窗口、托盘和前后端通信。
+- `service.py`、`store.py`、`sources.py` 处理命令、持久化和采集。
+- `analysis.py` 实现分词、统计特征和主题分析。`web/` 负责本地交互、图表与报告。
+- `tests/` 存放单元和桌面检查，`.github/workflows/ci.yml` 定义自动化流程。
+
+项目原创代码采用 [MIT](LICENSE)，依赖及图标说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。[需求草案](REQUIREMENTS.md) 包含未交付的计划项，实际功能以本页为准。

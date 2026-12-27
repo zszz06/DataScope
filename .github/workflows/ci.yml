@@ -1,0 +1,38 @@
+name: DataScope CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked --group dev
+      - name: Validate hooks and lint
+        run: uv run --locked pre-commit run --all-files
+      - name: Test isolated databases and analyzers
+        run: uv run --locked python -m pytest -q --junitxml=results.xml
+      - name: Exercise the ten desktop views
+        run: uv run --locked python tests/desktop_check.py
+      - name: Build wheel and source archive
+        run: uv build --no-sources
+      - name: Upload package and test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: datascope-windows-tests-and-packages
+          if-no-files-found: error
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            results.xml
