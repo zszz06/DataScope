@@ -18,3 +18,5 @@ build/
 DataScope*.html
 *.zip
 *.exe
+pytest-of-*/
+*.cache
