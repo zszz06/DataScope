@@ -1,0 +1,265 @@
+let bridge, serial = 0,
+    pending = new Map()
+
+function rpc(action, params = {}) {
+    return new Promise((resolve, reject) => {
+        let key = ++serial;
+        pending.set(key, {
+            resolve,
+            reject
+        })
+        bridge.request(key, action, JSON.stringify(params, (_, v) => v instanceof Set ? [...v] : v))
+    })
+}
+
+function failure(msg) {
+    if ($('pop').open) {
+        let d = $('pop').querySelector('.warn');
+        if (!d) {
+            d = document.createElement('p');
+            d.className = 'warn';
+            $('pop').append(d)
+        }
+        d.textContent = msg
+    } else toast(msg)
+}
+window.addEventListener('unhandledrejection', e => {
+    if (e.reason?.message !== 'cancel') failure(e.reason?.message || '请求失败')
+})
+async function sync() {
+    let state = await rpc('get')
+    config = state.config
+    if (!state.data) {
+        $('main').innerHTML = `<div class="panel blank"><h2>原工作区无法访问</h2><p>${esc(config.workspace)}</p>${spaceButtons()}</div>`;
+        return
+    }
+    s = state.data;
+    subjects.splice(0, subjects.length, ...s.labels.map(esc));
+    reference.today = Date.parse(s.date)
+    for (let c of s.charts)
+        if (c.ids) c.ids = new Set(c.ids)
+    document.body.classList.toggle('dark', config.theme === '深色' || config.theme === '跟随系统' && matchMedia('(prefers-color-scheme:dark)').matches)
+    render()
+}
+new QWebChannel(qt.webChannelTransport, async channel => {
+    bridge = channel.objects.desktop;
+    bridge.answer.connect((id, raw) => {
+        let p = pending.get(id);
+        pending.delete(id);
+        if (!p) return
+        let o = JSON.parse(raw);
+        if (o.error || o.cancel) p.reject(new Error(o.error || 'cancel'));
+        else p.resolve(o.result)
+    })
+    await sync();
+    window.smokeReady = true
+    setInterval(async () => {
+        if (s && !pending.size && await rpc('tick')) {
+            await sync();
+            toast('监控已运行，详见运行记录')
+        }
+    }, 60000)
+})
+
+function checkViews() {
+    let result = []
+    for (let i = 0; i < navs.length; i++) {
+        go(i)
+        let n = $$('.tabs button').length
+        for (let j = 0; j < n; j++) setTab(j)
+        result.push($('main').innerText.slice(0, 30))
+    }
+    go(0)
+    return JSON.stringify(result)
+}
+
+function welcome() {
+    return header('工作区概览', addBtn()) + panel('', `<div class="blank">${tile('MessagesSquare')}<h2>从一组评论开始</h2><p>导入 B 站评论，或从获准访问的网页提取文本。<br>原始记录和分析结果保存在你的电脑上。</p><div class="tools">${B('导入评论','Upload','importDialog()','primary')}${B('载入示例数据','CirclePlay','demo()')}</div></div>`) + `<div class="three">${[['数据中心','筛选原评、星标和批量导出',2],['评论洞察','对比话题、情感和代表原评',4],['图表工作室','配置图表和下载快照',6]].map(([t,d,i])=>panel(t,`<small>${d}</small>`,ib('ArrowRight',`go(${i})`,t))).join('')}</div>` + panel('本地工作区', `<div class="between"><span class="mono">${esc(s.path)}</span>${B('打开其他工作区','FolderOpen','workspace()')}</div>`)
+}
+async function demo() {
+    toast('正在生成本地示例…');
+    await rpc('demo');
+    await sync();
+    go(0)
+}
+
+function help() {
+    modal('DataScope · 快速上手', `<div class="stack"><p>先导入 CSV、JSON 或保存的 HTML，再进入数据中心筛选。点击评论可校正情感，勾选后可联合分析。</p><p>日期范围以库中最新有效发表日期为准。无日期评论只进入内容分析。情感判断采用本地词典规则，建议人工复核反讽和多重否定。</p><p class="sub">Ctrl + K 搜索　·　Ctrl + F 筛选评论　·　Esc 关闭弹窗</p>${B('导入评论','Upload','importDialog()','primary')}</div>`)
+}
+
+function saveFile(name, body) {
+    rpc('export', {
+        name,
+        body
+    }).then(() => toast('已导出文件'))
+}
+async function saveState(key) {
+    await rpc('save', {
+        key,
+        value: s[key]
+    });
+    toast('已保存到当前工作区')
+}
+
+function persistCharts() {
+    saveState('charts')
+}
+async function mutate(action, ids, value) {
+    await rpc('mutate', {
+        action,
+        ids,
+        value
+    });
+    closePop();
+    sel.clear();
+    await sync()
+}
+
+function star(id) {
+    mutate('star', [id], +!s.db.find(r => r.id === id).star)
+}
+
+function bulk(type) {
+    mutate(type === 1 ? 'star' : 'bin', [...sel], +(tab !== type))
+}
+
+function purge() {
+    modal('永久删除 ' + sel.size + ' 条记录？', '已导出的文件和旧备份不受影响，当前工作区无法撤销。' + actions('永久删除', `mutate('purge',[...sel])`))
+}
+async function detail(id) {
+    let r = s.db.find(r => r.id === id),
+        parent = s.db.find(x => r.reply && x.src === r.src && x.external === r.parent && !x.bin)
+    let versions = await rpc('versions', {
+        id
+    })
+    modal('评论详情', `<div class="stack"><div class="flex">${cover(r.src)}<div class="grow"><b>${esc(s.tasks[r.src].name)}</b><small>${r.stamp}　·　${r.reply?'楼中楼':'一级评论'}　·　${r.like??'未知'} 赞</small></div>${badge(r.e)}</div>${parent?'<div class="box sub">上文　'+esc(parent.text)+'</div>':''}<p class="quote">${esc(r.text)}</p><div class="sub">主题　${subjects[r.t]||other}　·　编号 ${r.id}</div><div class="form"><label>人工校正情感${select('fix',emo,emo[r.e])}</label></div>${versions.length?'<details><summary>历史版本</summary>'+versions.map(v=>`<p class="sub">${v.at} · ${v.likes??'未知'} 赞<br>${esc(v.body)}</p>`).join('')+'</details>':''}<div class="between">${B(r.star?'取消星标':'添加星标','Star',`star(${id})`)}${B('保存校正','Check',`mutate('override',[${id}],$('fix').selectedIndex)`,'primary')}</div></div>`)
+}
+
+function newTask(k = 0) {
+    modal('新建采集任务', `<div class="form"><label>数据来源${select('mode',[[0,'B 站评论文件'],[1,'通用评论文件'],[2,'静态网页']],k,'newTask(+this.value)')}</label>
+ <label>任务名称<input id="tname" maxlength="60" placeholder="可留空，默认使用文件名或网页域名"></label>
+ ${k===1?'':`<label>${k?'网页地址':'关联来源（选填）'}<input id="sourceUrl" placeholder="${k?'https://example.org/news':'BV 号、动态或图文链接'}"></label>`}
+ ${k===2?`<label>评论正文 CSS 选择器<input id="selector" value=".comment .text"></label><label>采集周期${select('freq',[[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']],0)}</label><label class="line"><input type="checkbox" id="consent">已确认该网页允许自动采集</label>${B('预览前五条','Eye','submitTask(true)')}<div id="webPreview" class="sub"></div>`:`<p class="sub">${k===0?'链接用于标记来源，请选择有权使用的导出文件。支持 data.replies 与楼中楼。':'支持 CSV、JSON 或已保存的静态 HTML。'}<br>必填列　评论 / text / message<br>可选列　时间、点赞、评论编号、情感、主题</p><label>本地 HTML 选择器（CSV、JSON 可忽略）<input id="selector" value=".comment .text"></label>`}
+ <div class="warn"></div></div>${actions(k===2?'开始采集':'选择文件并导入','submitTask(false)')}`)
+}
+
+function importDialog() {
+    newTask(1)
+}
+async function submitTask(preview) {
+    let web = +$('mode').value === 2,
+        url = $('sourceUrl')?.value.trim() || '',
+        name = $('tname').value.trim(),
+        selector = $('selector').value.trim()
+    if (web && !$('consent').checked) return failure('请确认自动采集许可')
+    if (web && !/^https?:\/\/\S+$/i.test(url)) return failure('请填写网页 URL')
+    let params = {
+        name: name || (web ? new URL(url).hostname : ''),
+        url,
+        selector,
+        preview,
+        freq: +($('freq')?.value || 0)
+    }
+    let d = $('pop');
+    let buttons = [...d.querySelectorAll('button')];
+    buttons.forEach(b => b.disabled = true)
+    d.querySelector('.warn').textContent = '处理中…'
+    try {
+        let res = await rpc(web ? 'web' : 'import', params)
+        if (preview) {
+            $('webPreview').textContent = res.join(' / ') || '未匹配到文本，请检查选择器';
+            return
+        }
+        closePop();
+        await sync();
+        go(1);
+        modal('数据已保存', `<p>${esc(res.message)}</p><div class="actions">${B('查看数据','Database',`taskData(${res.id})`)}${B('查看评论洞察','MessagesSquare',`src=${res.id};focusIds=null;go(4)`,'primary')}</div>`)
+    } finally {
+        buttons.forEach(b => b.disabled = false);
+        if (d.querySelector('.warn')) d.querySelector('.warn').textContent = ''
+    }
+}
+
+function taskInfo(id) {
+    let t = s.tasks[id];
+    modal('任务详情', `<div class="stack"><p class="mono">${esc(t.url)}</p><div>${statusBadge(t)}　${t.freq}　${t.type}</div><p>${esc(t.selector)}</p><input id="rename" value="${esc(t.name)}" maxlength="60">${B('保存名称','Check',`mutate('rename',[${id}],$('rename').value.trim())`)}${t.type==='网页'?B('立即更新','RefreshCw',`runTask(${id},true)`):''}</div>`)
+}
+async function runTask(id, once = false) {
+    let t = s.tasks[id];
+    if (once || !t.minutes) {
+        closePop();
+        toast('正在更新…');
+        try {
+            let res = await rpc('refresh', {
+                id
+            });
+            toast(res.message)
+        } finally {
+            await sync()
+        }
+    } else await mutate('pause', [id], !t.paused)
+}
+
+function assistant() {
+    return header('AI 助手', B('接口设置', 'Settings', 'go(9,2)')) + panel('', `<div class="stack"><div class="flex">${tile('Sparkles','var(--purple)')}<h2>用一句话描述图表</h2></div><p class="sub">${config.ai?'仅将你输入的提示词发送到配置的服务，评论数据在本地绘图。':'当前未启用 AI，仍可手动制作图表。'}</p><div class="tools">${scope()}</div><div class="chips">${prompts.map((t,i)=>B(t,'',`$('prompt').value=prompts[${i}]`)).join('')}</div><textarea id="prompt" maxlength="2000">${esc(aiMsg)}</textarea><div class="tools">${B('手动制作图表','PanelsTopLeft','go(6)')}${B('发送提示词','Send','ask()','primary push',config.ai?'':'disabled')}</div></div>`) + (aiType ? panel('图表方案 · ' + esc(aiType), preview(scoped(), aiType), B('在工作室编辑', 'SquarePen', 'tool=aiType;chartName=String();go(6)', 'link')) : '')
+}
+async function ask() {
+    aiMsg = $('prompt').value.trim();
+    if (!aiMsg) return;
+    toast('正在选择图表…');
+    aiType = await rpc('ai', {
+        prompt: aiMsg
+    });
+    render()
+}
+
+function setting(t, d, ctrl) {
+    return `<div class="setting"><div class="grow"><b>${t}</b><p class="sub">${d}</p></div>${ctrl}</div>`
+}
+
+function sw(k) {
+    return `<button role="switch" aria-label="${k}" aria-checked="${config[k]}" class="switch ${config[k]?'on':''}" onclick="preference('${k}',!config.${k})"></button>`
+}
+async function preference(k, v) {
+    await rpc('settings', {
+        [k]: v
+    });
+    await sync()
+}
+
+function themeSwitch() {
+    preference('theme', document.body.classList.contains('dark') ? '浅色' : '深色')
+}
+matchMedia('(prefers-color-scheme:dark)').onchange = () => {
+    if (config.theme === '跟随系统') sync()
+}
+
+function spaceButtons() {
+    return `<div class="tools">${B('打开已有目录','FolderOpen',`chooseFolder('open')`)}${B('新建工作区','FolderPlus',`chooseFolder('create')`,'primary')}</div>`
+}
+
+function workspace() {
+    modal('本地工作区', `<div class="stack"><span class="mono">${esc(config.workspace)}</span><p>选择本地文件夹存放数据库。切换后，原工作区的定时采集会暂停。</p>${spaceButtons()}</div>`)
+}
+async function chooseFolder(mode) {
+    let res = await rpc('workspace', {
+        mode
+    });
+    closePop()
+    if (mode === 'backup') return modal('备份完成', `<p>可通过打开工作区载入该副本。</p><span class="mono">${esc(res)}</span>`)
+    view = tab = 0;
+    src = -1;
+    focusIds = null;
+    aiMsg = aiType = chartName = '';
+    sel.clear();
+    await sync();
+    toast('已切换到 ' + s.name)
+}
+
+function settings() {
+    let h = header('设置') + tabs(['常规与外观', '数据与存储', 'AI 接口', '关于'])
+    if (tab === 0) return h + panel('个性化', setting('应用主题', '更改整个工作区的配色', select('theme', ['浅色', '深色', '跟随系统'], config.theme, `preference('theme',this.value)`)) + setting('关闭窗口后最小化到托盘', '后台继续执行当前工作区网页任务', sw('tray'))) + panel('本地工作区', setting(esc(s.name), esc(s.path), B('管理工作区', 'FolderOpen', 'workspace()')))
+    if (tab === 1) return h + panel('存储位置', setting('当前工作区', esc(s.path), B('迁移到新目录', 'HardDrive', `chooseFolder('move')`)) + setting('独立工作区', '支持打开备份副本，迁移时保留原库。', spaceButtons())) + panel('备份与恢复', setting('数据库备份', N(s.db.length) + ' 条评论 · 包含所有任务、分析报告和配置', B('创建快照', 'Save', `chooseFolder('backup')`)))
+    if (tab === 2) return h + panel('可选 AI 服务', setting('启用 AI 图表推荐', '只发送用户主动提交的提示词。服务只返回图表类型。', sw('ai')) + `<div class="box">兼容 Chat Completions。通过系统环境变量设置 DATASCOPE_AI_URL（完整 HTTPS 接口）、DATASCOPE_AI_KEY、DATASCOPE_AI_MODEL 后重启应用。密钥不会保存到工作区。</div>` + B('进入 AI 助手', 'Sparkles', 'go(8)', 'link'))
+    return h + panel('DataScope 0.1.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
+}

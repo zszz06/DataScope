@@ -1,0 +1,171 @@
+"""DataScope desktop host. All storage and network requests run on a single worker."""
+
+import argparse
+import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from datascope.service import Service
+
+# isort: split
+from PySide6.QtCore import QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QIcon
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
+
+WEB = Path(__file__).parent / "web"
+
+
+class Page(QWebEnginePage):
+    def acceptNavigationRequest(self, url, kind, main):
+        return url == QUrl.fromLocalFile(str(WEB / "index.html"))
+
+    def javaScriptConsoleMessage(self, level, message, line, source):
+        if level == QWebEnginePage.JavaScriptConsoleMessageLevel.ErrorMessageLevel:
+            self.parent().errors.append(f"{source}:{line} {message}")
+
+
+class Bridge(QObject):
+    answer = Signal(int, str)
+
+    def __init__(self, window, service):
+        super().__init__(window)
+        self.window = window
+        self.service = service
+        self.executor = ThreadPoolExecutor(max_workers=1)
+
+    @Slot(int, str, str)
+    def request(self, num, op, raw):
+        p = json.loads(raw)
+        if op in {"workspace", "import", "export"}:
+            if op == "workspace":
+                path = QFileDialog.getExistingDirectory(self.window, "选择本地工作区目录")
+            elif op == "import":
+                path = QFileDialog.getOpenFileName(
+                    self.window, "导入评论", "", "评论文件 (*.json *.csv *.html)"
+                )[0]
+            else:
+                name = Path(p["name"]).name
+                if Path(name).suffix.lower() not in (".json", ".md", ".csv", ".html"):
+                    self.answer.emit(num, '{"error":"文件格式不支持"}')
+                    return
+                path = QFileDialog.getSaveFileName(self.window, "另存为", name)[0]
+            if not path:
+                self.answer.emit(num, '{"cancel":true}')
+                return
+            p["path"] = path
+        if op == "print":
+            path = QFileDialog.getSaveFileName(
+                self.window, "导出 PDF", "DataScope.pdf", "PDF (*.pdf)"
+            )[0]
+            if path:
+                self.window.page().printToPdf(path)
+            self.answer.emit(num, "{}")
+            return
+        self.executor.submit(self.handle, num, op, p)
+
+    def handle(self, num, op, p):
+        try:
+            if op == "export":
+                Path(p["path"]).write_text(p["body"], encoding="utf-8", newline="")
+                value = True
+            else:
+                value = self.service.call(op, p)
+            reply = json.dumps({"result": value}, ensure_ascii=False)
+        except Exception as e:
+            reply = json.dumps({"error": str(e)[:350] or type(e).__name__})
+        self.answer.emit(num, reply)
+
+
+class Window(QWebEngineView):
+    def __init__(self, service):
+        super().__init__()
+        self.errors = []
+        self.setWindowTitle("DataScope · 评论分析工作台")
+        self.resize(1310, 855)
+        self.setMinimumSize(810, 560)
+        self.setWindowIcon(QIcon(str(WEB / "icon.svg")))
+        self.setPage(Page(self))
+        self.settings().setAttribute(
+            QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False
+        )
+        self.channel = QWebChannel(self.page())
+        self.bridge = Bridge(self, service)
+        self.channel.registerObject("desktop", self.bridge)
+        self.page().setWebChannel(self.channel)
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.menu = QMenu()
+        self.menu.addAction("打开 DataScope", self.restore)
+        self.menu.addAction("退出", QApplication.quit)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self.restore)
+        self.page().pdfPrintingFinished.connect(self.print_finished)
+        self.load(QUrl.fromLocalFile(str(WEB / "index.html")))
+
+    def print_finished(self, path, ok):
+        QMessageBox.information(self, "PDF", "导出成功" if ok else "导出失败")
+
+    def restore(self, *args):
+        self.showNormal()
+        self.activateWindow()
+
+    def closeEvent(self, event):
+        if self.bridge.service.config["tray"] and QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray.show()
+            self.hide()
+            event.ignore()
+        else:
+            event.accept()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--home", type=Path)
+    parser.add_argument("--smoke", action="store_true")
+    args = parser.parse_args()
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("DataScope")
+    base = args.home or Path(
+        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)
+    )
+    try:
+        service = Service(base)
+        window = Window(service)
+    except Exception as err:
+        QMessageBox.critical(None, "DataScope", str(err))
+        return 1
+    if args.smoke:
+
+        def finish(result):
+            path = base / "smoke.json"
+            path.write_text(
+                json.dumps({"result": result, "errors": window.errors}, ensure_ascii=False),
+                encoding="utf8",
+            )
+            app.exit(0 if result and not window.errors else 1)
+
+        def poll():
+            window.page().runJavaScript(
+                "window.smokeReady===true",
+                lambda ok: (
+                    window.page().runJavaScript("checkViews()", finish)
+                    if ok
+                    else QTimer.singleShot(400, poll)
+                ),
+            )
+
+        QTimer.singleShot(700, poll)
+        QTimer.singleShot(30000, lambda: finish(False))
+    else:
+        window.show()
+    code = app.exec()
+    window.bridge.executor.shutdown(wait=True)
+    window.tray.hide()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

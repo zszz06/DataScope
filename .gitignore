@@ -20,3 +20,4 @@ DataScope*.html
 *.exe
 pytest-of-*/
 *.cache
+.venv*/

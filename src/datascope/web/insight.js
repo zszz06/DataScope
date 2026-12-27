@@ -1,0 +1,151 @@
+let topic = -1,
+    opinion = -1,
+    metric = '点赞数',
+    period = '按日',
+    dedup = false
+
+function comments(a) {
+    return a.map(r => `<div class="row click" onclick="detail(${r.id})"><div class="grow"><div class="flex wrap">${badge(r.e)}<span class="sub">${subjects[r.t]||other} · ${time(r)}　${I('ThumbsUp',13)} ${r.like??"—"}</span></div><p style="margin-top:6px;overflow-wrap:anywhere">${esc(r.text)}</p></div>${ib('ChevronRight',`event.stopPropagation();detail(${r.id})`,'查看原文')}</div>`).join('') || empty('该范围暂无评论')
+}
+
+function stats() {
+    let a = scoped(),
+        h = header('基础统计', scope()) + tabs(['统计概览', '高赞排行榜', '相关性分析'])
+    if (!a.length) return h + empty('暂无数据')
+    if (metric === '点赞数' || tab > 0) a = a.filter(r => r.like !== null)
+    if (!a.length) return h + panel('缺少点赞数', '当前选择没有有效点赞数，可切换为评论字数统计。', select('metric', ['点赞数', '评论字数'], metric, 'metric=this.value;setTab(0)'))
+    let n = a.length,
+        x = a.map(r => r.text.length),
+        y = a.map(r => r.like),
+        v = (metric === '点赞数' ? y : x).slice().sort((a, b) => a - b),
+        avg = sum(v) / n,
+        median = (v[Math.floor(n / 2)] + v[Math.floor((n - 1) / 2)]) / 2,
+        std = Math.sqrt(sum(v, z => (z - avg) ** 2) / n),
+        m = Math.max(1, Math.ceil((v[n - 1] + 1) / 8)),
+        bins = idx(8).map(i => v.filter(z => Math.floor(z / m) === i).length)
+    if (tab === 1) return h + panel('点赞最高的 10 条评论', comments(a.sort((a, b) => b.like - a.like).slice(0, 10)), B('全部评论', 'ArrowRight', 'drill()', 'link'))
+    if (tab === 2) {
+        let ax = sum(x) / n,
+            ay = sum(y) / n,
+            den = Math.sqrt(sum(x, z => (z - ax) ** 2) * sum(y, z => (z - ay) ** 2)),
+            r = den ? sum(x, (z, i) => (z - ax) * (y[i] - ay)) / den : NaN,
+            max = x.reduce((m, z) => Math.max(m, z), 1),
+            high = y.reduce((m, z) => Math.max(m, z), 1)
+        return h + panel('评论长度与点赞数', `<div class="box">Pearson 相关系数　<b>${isNaN(r)?'无法计算':r.toFixed(3)}</b>　　有效样本 ${N(n)} 条　　<span class="sub">相关性不代表因果关系</span></div><svg viewBox="0 0 820 305" width="100%">${idx(5).map(i=>`<path d="M48 ${260-i*58}H800" stroke="var(--line)"/><text fill="var(--dim)" text-anchor="end" font-size="11" x="42" y="${264-i*58}">${Math.round(i*high/4)}</text><text x="${48+i*185}" y="280" fill="var(--dim)" font-size="11">${Math.round(max*i/4)}</text>`).join('')}${a.slice(0,1500).map(r=>`<circle data-tip="${r.text.length} 字 · ${r.like} 赞" class="click" onclick="detail(${r.id})" r="4" cx="${48+r.text.length/max*740}" cy="${260-r.like/high*232}" fill="${ec[r.e]}" opacity=".48"/>`).join('')}</svg><div class="sub">横轴为评论字数，纵轴为点赞数。图中最多显示 1,500 个点，点击可查看原文。</div>`)
+    }
+    return h + `<div class="between"><b>指标分布</b>${select('metric',['点赞数','评论字数'],metric,'metric=this.value;render()')}</div><div class="kpis">${[N(n),avg.toFixed(2),median.toFixed(1),std.toFixed(2)].map((v,i)=>kpi(['样本量','平均值','中位数','总体标准差'][i],['MessagesSquare','Activity','Layers3','ChartSpline'][i],v,i?metric:'条评论',col[i])).join('')}</div><div class="cols">${panel(metric+'分布',chart(idx(8).map(i=>i*m+'+'),[['区间内评论数',bins,col[0]]],true)+`<small>横轴为区间下界，每组跨度 ${m}。</small>`)}${panel('各任务评论数',bars(s.tasks.map(t=>[t.name,a.filter(r=>r.src===t.id).length,t.id]).filter(x=>x[1]).sort((a,b)=>b[1]-a[1]),'taskData'))}</div>`
+}
+
+function reps(a) {
+    let found = new Set(),
+        list = [];
+    for (let r of a.slice().sort((x, y) => (x.rank || 99) - (y.rank || 99))) {
+        let k = r.t + '-' + r.e;
+        if (!found.has(k) && r.text.trim().length >= 5) {
+            found.add(k);
+            list.push(r)
+        }
+    }
+    return list
+}
+
+function keywords(a) {
+    let pool = new Map();
+    for (let r of a)
+        for (let w of new Set(r.tokens)) pool.set(w, (pool.get(w) || 0) + 1);
+    return [...pool].sort((a, b) => b[1] - a[1]).slice(0, 36).map(([k, v], i) => [k, v, i])
+}
+
+function keywordPick(w) {
+    drill();
+    df.q = w;
+    render()
+}
+
+function cloud(a) {
+    let k = keywords(a);
+    return k.length ? `<div class="cloud">${k.slice().sort((a,b)=>a[2]%7-b[2]%7).map(([w,n,i])=>`<button class="ghost" onclick="keywordPick('${w}')" style="font-size:${13+Math.round(31*n/k[0][1])}px;color:${col[i%6]};font-weight:600" data-tip="${n} 条">${w}</button>`).join('')}</div>` : empty('没有命中分词结果')
+}
+
+function insight() {
+    let a = scoped(),
+        title = header('评论洞察', scope()) + tabs(['舆情概览', '讨论话题', '代表评论', '关键词与词云', '复读识别'])
+    if (!a.length) return title + empty('暂无可分析的评论')
+    let list = topics(a),
+        selTopic = topic === -1 || !list.some(x => x[2] === topic) ? list[0][2] : topic,
+        sub = a.filter(r => r.t === selTopic)
+    if (tab === 0) return title + `<div class="equal">${panel('评论情感',ring(a))}${panel('话题热度',bars(list,'topicDetails'))}</div>` + panel('不同话题中的情感占比', `<div class="flex leg">${emo.map((e,i)=>`<span>${dot(ec[i])}${e}</span>`).join('')}</div>${list.map(([name,n,i])=>`<div class="row click" onclick="topicDetails(${i})"><span style="min-width:70px">${name}</span><div class="grow flex" style="gap:2px">${count(a.filter(r=>r.t===i),'e',4).map((v,j)=>v?`<i data-tip="${emo[j]} ${pct(v,n)}" style="background:${ec[j]};flex:${v};height:13px;border-radius:3px"></i>`:'').join('')}</div><span style="min-width:70px;text-align:right">${N(n)} 条</span>${I('ChevronRight',14)}</div>`).join('')}`) + `<small>主题与情感按导入标签或本地算法估算。评论的情绪不等同于对某个观点的支持率。</small>`
+    if (tab === 1 || tab === 2) {
+        let arr = tab === 1 ? sub : a.filter(r => (topic < 0 || r.t === topic) && (opinion < 0 || opinion === r.e))
+        return title + `<div class="chips">${tab===2?B('全部话题','','topic=-1;render()',topic===-1?'on':''):''}${list.map(([name,n,i])=>B(name+' '+N(n),'',`topic=${i};render()`,(tab===1?selTopic:topic)===i?'on':'')).join('')}</div>` + (tab === 1 ? `<div class="cols">${panel('话题代表原评',comments(reps(arr).slice(0,3)),B('查看全部原文','ArrowRight',`drill(-1,${selTopic})`,'link'))}${panel('情感分布',ring(arr).replaceAll('drill(','topicDrill('))}</div>` : panel('代表性原评', comments(reps(arr)), select('op', [
+            [-1, '全部情感'], ...emo.map((e, i) => [i, e])
+        ], opinion, 'opinion=+this.value;render()'))) + `<small>按主题与情感分组，优先选取 TF-IDF 典型原评，筛选后无候选时取组内首条有效文本。展示条数不代表实际占比。</small>`
+    }
+    if (tab === 3) return title + `<div class="cols">${panel('关键词云',cloud(a)+'<small>使用 jieba 分词，点击关键词进入数据中心。</small>')}${panel('包含关键词的评论数',keywords(a).slice(0,10).map(([w,n])=>`<div class="row click" onclick="keywordPick('${w}')"><span class="grow">${w}</span>${N(n)} ${I('ChevronRight',14)}</div>`).join('')||empty('暂无匹配词'))}</div>`
+    let groups = new Map();
+    a.forEach(r => {
+        let k = r.text.trim();
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(r)
+    })
+    return title + panel('相同文本分组', `<div class="box">原始评论 ${N(a.length)} 条　·　独立文本 ${N(groups.size)} 条　·　重复 ${N(a.length-groups.size)} 条</div>` + Array.from(groups.values()).filter(g => g.length > 1).sort((a, b) => b.length - a.length).slice(0, 12).map(g => `<div class="row"><span class="grow ellipsis">${esc(g[0].text)}</span>${pill(N(g.length)+' 条')}${B('查看原文','',`groupData(${g[0].id})`,'link')}</div>`).join('') + '<small>本页演示精确文本去重，不删除原记录。</small>')
+}
+
+function topicDrill(e) {
+    drill(e, topics(scoped()).some(x => x[2] === topic) ? topic : topics(scoped())[0][2])
+}
+
+function groupData(id) {
+    let t = s.db.find(r => r.id === id).text;
+    let ids = new Set(scoped().filter(r => r.text === t).map(r => r.id));
+    go(2);
+    df.ids = ids;
+    render()
+}
+
+function trend() {
+    let a = scoped().filter(r => r.d !== null),
+        n = dates(),
+        labs = dayLabels(n),
+        v = series(a, () => 1, n),
+        neg = series(a, r => +(r.e === 2), n)
+    let h = header('趋势分析', scope()) + tabs(['讨论趋势', '活跃时段', '热点时间线', '历史对比']);
+    if (!a.length) return h + empty('暂无记录')
+    if (tab === 1) {
+        let grid = idx(7).map(() => idx(24).fill(0));
+        a.forEach(r => grid[(new Date(reference.today + r.d * 86400000).getUTCDay() + 6) % 7][r.h]++);
+        let high = Math.max(...grid.flat())
+        return h + panel('评论活跃时段', `<div class="barcells"><span></span>${idx(24).map(i=>`<span>${i%3?'':i+'时'}</span>`).join('')}${grid.map((row,i)=>`<span>周${'一二三四五六日'[i]}</span>`+row.map((c,k)=>`<i data-tip="${k} 时　${c} 条" style="background:var(--blue);opacity:${.05+.95*c/high}"></i>`).join('')).join('')}</div><br><small>按北京时间统计发言次数。颜色越深，评论越集中。</small>`)
+    }
+    if (tab === 2) return h + panel('讨论高峰', idx(n).sort((i, j) => v[j] - v[i]).filter(i => v[i]).slice(0, 8).map(i => {
+        let prev = v.slice(Math.max(0, i - 5), i),
+            inc = prev.length === 5 && prev.every(Boolean) && v[i] > sum(prev) / 5 * 1.3,
+            r = a.filter(r => r.d === i - n + 1)
+        return `<div class="row"><b>${labs[i]}</b>${tile('TrendingUp')}<div class="grow"><h3>${N(v[i])} 条评论　${inc?pill('异常上升','var(--red)'):''}</h3><small>${topics(r).slice(0,3).map(x=>x[0]).join(' · ')}</small></div>${B('查看评论','',`dayData(${i-n+1})`,'link')}</div>`
+    }).join('') + '<small>连续 5 天有记录且当日评论量高出此前 5 天均值 30% 时标注异常上升。</small>')
+    if (tab === 3) {
+        let split = Math.floor(n / 2),
+            p = a.filter(r => r.d <= split - n),
+            q = a.filter(r => r.d > split - n);
+        return h + panel('前后两个时段', `<div class="scroll"><table><thead><tr><th>指标</th><th>${labs[0]} – ${labs[split-1]}</th><th>${labs[split]} – ${labs[n-1]}</th><th>变化</th></tr></thead><tbody><tr><td>评论量</td><td>${p.length}</td><td>${q.length}</td><td>${p.length&&q.length?q.length-p.length:'—'}</td></tr>${emo.map((e,i)=>{let x=count(p,'e',4)[i],y=count(q,'e',4)[i];return `<tr><td>${e}占比</td><td>${pct(x,p.length)}</td><td>${pct(y,q.length)}</td><td>${p.length&&q.length?((y/q.length-x/p.length)*100).toFixed(1)+' 个百分点':'—'}</td></tr>`}).join('')}</tbody></table></div>`)
+    }
+    let bins = new Map();
+    labs.forEach((l, i) => {
+        let d = new Date(reference.today + (i - n + 1) * 86400000),
+            k = period === '按日' ? l : period === '按月' ? l.slice(0, 2) + '月' : day(i - n + 1 - (d.getUTCDay() + 6) % 7);
+        if (!bins.has(k)) bins.set(k, [0, 0]);
+        bins.get(k)[0] += v[i];
+        bins.get(k)[1] += neg[i]
+    })
+    return h + panel('评论量与负面评论', chart([...bins.keys()], [
+        ['评论量', [...bins.values()].map(x => x[0]), col[0]],
+        ['负面评论', [...bins.values()].map(x => x[1]), col[2]]
+    ], period !== '按日', true), select('freqshow', ['按日', '按周', '按月'], period, 'period=this.value;render()')) + panel('近期变化', v.slice(-5).reverse().map((x, i) => `<div class="row"><span>${labs[n-i-1]}</span><b class="grow">${x} 条</b><span>${change(x,v[n-i-2])}</span></div>`).join('') + '<small>周一为每周起点。图表显示当前样本内的评论条数，无样本的日期按 0 条展示。</small>')
+}
+
+function dayData(d) {
+    let ids = new Set(scoped().filter(r => r.d === d).map(r => r.id));
+    go(2);
+    df.ids = ids;
+    render()
+}
