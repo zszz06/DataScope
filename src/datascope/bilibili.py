@@ -1,0 +1,121 @@
+"""One public hot-comment page. No login, cookie import or verification handling."""
+
+import json
+import re
+import ssl
+from urllib.parse import urlsplit
+
+import httpx
+from bs4 import BeautifulSoup
+
+from .sources import MAX_BYTES, extract_json
+
+API = "https://api.bilibili.com/x/v2/reply"
+
+
+def opus_url(url):
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    domains = ("bilibili.com", "b23.tv", "bilibili.tv")
+    if not any(host == d or host.endswith("." + d) for d in domains):
+        return None
+    if parts.scheme not in {"http", "https"} or parts.username is not None or parts.port:
+        raise ValueError("请使用标准 B 站动态链接")
+    routes = {
+        "www.bilibili.com": r"/opus/([1-9]\d{0,19})/?",
+        "bilibili.com": r"/opus/([1-9]\d{0,19})/?",
+        "t.bilibili.com": r"/([1-9]\d{0,19})/?",
+    }
+    match = host in routes and re.fullmatch(routes[host], parts.path)
+    if not match:
+        raise ValueError(
+            "目前支持 B 站 /opus/ 动态和 t.bilibili.com 动态。视频或短链接请改用评论文件导入。"
+        )
+    return "https://www.bilibili.com/opus/" + match[1]
+
+
+def thread_info(html):
+    if len(html.encode()) > MAX_BYTES:
+        raise ValueError("动态页面过大")
+    doc = BeautifulSoup(html, "html.parser")
+    title = doc.title.get_text(strip=True) if doc.title else ""
+    if "验证码" in title or "验证中心" in title:
+        raise ValueError("B 站要求验证。已停止读取，可改用有权使用的评论文件。")
+    threads = {}
+    for script in doc.find_all("script"):
+        for m in re.finditer(r'"basic"\s*:\s*(?=\{)', script.string or ""):
+            try:
+                obj, _ = json.JSONDecoder().raw_decode(script.string[m.end() :])
+            except ValueError:
+                continue
+            kind, oid = obj.get("comment_type"), str(obj.get("comment_id_str", ""))
+            if type(kind) is int and 0 < kind < 1000 and re.fullmatch(r"[1-9]\d{0,19}", oid):
+                threads[kind, oid] = {
+                    "type": kind,
+                    "oid": oid,
+                    "title": title.split(" - 哔哩哔哩")[0][:60],
+                }
+    if len(threads) == 1:
+        return next(iter(threads.values()))
+    if threads:
+        raise ValueError("页面包含多个评论区，无法确认来源，请使用原动态链接。")
+    raise ValueError("未能识别此动态的评论区。请检查链接或改用评论文件。")
+
+
+def parse_replies(payload, thread):
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        raise ValueError("B 站暂未开放本次请求，请稍后再试或导入评论文件。")
+    data = payload.get("data")
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("replies"), list)
+        or not data["replies"]
+    ):
+        raise ValueError("本次没有返回公开评论，未写入数据。")
+    rows = {}
+    for item in extract_json(data["replies"]):
+        if str(item.get("oid")) != thread["oid"] or item.get("type") != thread["type"]:
+            raise ValueError("返回内容与目标评论区不匹配，已取消保存。")
+        key = str(item.get("rpid_str") or item.get("rpid") or "")
+        message = (item.get("content") or {}).get("message")
+        if not key.isdecimal() or not isinstance(message, str):
+            continue
+        body = re.sub(r"(?:回复\s*)?@[^\s:：]+\s*[:：]?", " ", message).strip()
+        if body:
+            rows[key] = {
+                "id": key,
+                "text": body,
+                "time": item.get("ctime"),
+                "like": item.get("like"),
+                "parent": str(item.get("parent") or "0"),
+            }
+    if not rows:
+        raise ValueError("没有可保存的评论正文")
+    total = (data.get("page") or {}).get("acount")
+    return list(rows.values()), total if type(total) is int and total >= 0 else None
+
+
+def fetch_replies(url, thread):
+    if opus_url(url) != url:
+        raise ValueError("动态地址无效")
+    params = {"type": thread["type"], "oid": thread["oid"], "pn": 1, "ps": 20, "sort": 2}
+    try:
+        with httpx.stream(
+            "GET",
+            API,
+            params=params,
+            timeout=15,
+            follow_redirects=False,
+            verify=ssl.create_default_context(),
+            headers={"User-Agent": "DataScopeDesktop/0.2", "Referer": url},
+        ) as response:
+            response.raise_for_status()
+            raw = bytearray()
+            for chunk in response.iter_bytes(65536):
+                raw.extend(chunk)
+                if len(raw) > MAX_BYTES:
+                    raise ValueError("评论页超过 8 MiB")
+        payload = json.loads(raw)
+    except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("无法读取 B 站公开评论，请检查网络或稍后再试。") from exc
+    return parse_replies(payload, thread)

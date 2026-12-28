@@ -2,12 +2,15 @@
 
 import json
 import os
+import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
 
-from .sources import CST, fetch
+from .bilibili import fetch_replies, opus_url
+from .sources import CST, fetch, normalize, now
 from .store import Store
 
 EXAMPLES = [
@@ -85,6 +88,7 @@ class Service:
         }
         if self.cfg_path.exists():
             self.config.update(json.loads(self.cfg_path.read_text(encoding="utf8")))
+        self.preview = None
         self.store = None
         path = Path(self.config["workspace"])
         if not self.cfg_path.exists() or (path / "data.sqlite3").is_file():
@@ -94,6 +98,53 @@ class Service:
         tmp = self.cfg_path.with_suffix(".new")
         tmp.write_text(json.dumps(self.config, ensure_ascii=False), encoding="utf8")
         tmp.replace(self.cfg_path)
+
+    def collect(self, p):
+        canonical = opus_url(p["url"])
+        url = canonical or p["url"]
+        selector = "" if canonical else p["selector"].strip()
+        key = (self.store.path, url, selector)
+        if p.get("ticket"):
+            cached = self.preview
+            if (
+                not cached
+                or cached[0] != key
+                or cached[1] != p["ticket"]
+                or time.monotonic() > cached[2]
+            ):
+                raise ValueError("预览已过期，请重新预览。")
+            rows, info = cached[3:]
+        else:
+            self.preview = None
+            if canonical:
+                thread = p.get("thread")
+                if not thread:
+                    raise ValueError("请通过桌面客户端打开动态链接")
+                rows, total = fetch_replies(url, thread)
+                info = {"thread": thread, "total": total}
+            else:
+                rows = [r for r in fetch(url, selector) if normalize(r)]
+                info = {}
+            info["at"] = now()
+        if not rows:
+            raise ValueError("未匹配到正文，请检查选择器及网页是否含静态文本。")
+        if len(rows) > 20000:
+            raise ValueError("匹配超过 20,000 条，请缩小采集范围。")
+        if p.get("preview"):
+            ticket = uuid.uuid4().hex
+            self.preview = (key, ticket, time.monotonic() + 300, rows, info)
+            return {
+                "ticket": ticket,
+                "count": len(rows),
+                "total": info.get("total"),
+                "examples": [r["text"][:180] for r in rows[:5]],
+            }
+        name = p.get("name", "").strip() or info.get("thread", {}).get("title") or url[:60]
+        result = self.store.ingest(
+            rows, name, url, "网页", selector, 0 if canonical else p["freq"], capture=info
+        )
+        self.preview = None
+        return result
 
     def call(self, op, p):
         db = self.store
@@ -113,6 +164,7 @@ class Service:
                 raise ValueError("目录已有数据库，请使用打开工作区")
             workspace = Store(path)
             workspace.snapshot()
+            self.preview = None
             self.store = workspace
             self.config["workspace"] = str(workspace.folder)
             self.preferences()
@@ -129,10 +181,7 @@ class Service:
                 p["path"], p.get("name", ""), p.get("url", ""), p.get("selector", "")
             )
         if op == "web":
-            data = fetch(p["url"], p["selector"])
-            if p.get("preview"):
-                return [x["text"][:200] for x in data[:5]]
-            return db.ingest(data, p["name"], p["url"], "网页", p["selector"], p["freq"])
+            return self.collect(p)
         if op == "mutate":
             return db.mutate(p["action"], p["ids"], p.get("value"))
         if op == "versions":

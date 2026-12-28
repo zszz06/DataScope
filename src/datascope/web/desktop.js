@@ -52,6 +52,7 @@ new QWebChannel(qt.webChannelTransport, async channel => {
         else p.resolve(o.result)
     })
     await sync();
+    if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
     window.smokeReady = true
     setInterval(async () => {
         if (s && !pending.size && await rpc('tick')) {
@@ -74,7 +75,7 @@ function checkViews() {
 }
 
 function welcome() {
-    return header('工作区概览', addBtn()) + panel('', `<div class="blank">${tile('MessagesSquare')}<h2>从一组评论开始</h2><p>导入 B 站评论，或从获准访问的网页提取文本。<br>原始记录和分析结果保存在你的电脑上。</p><div class="tools">${B('导入评论','Upload','importDialog()','primary')}${B('载入示例数据','CirclePlay','demo()')}</div></div>`) + `<div class="three">${[['数据中心','筛选原评、星标和批量导出',2],['评论洞察','对比话题、情感和代表原评',4],['图表工作室','配置图表和下载快照',6]].map(([t,d,i])=>panel(t,`<small>${d}</small>`,ib('ArrowRight',`go(${i})`,t))).join('')}</div>` + panel('本地工作区', `<div class="between"><span class="mono">${esc(s.path)}</span>${B('打开其他工作区','FolderOpen','workspace()')}</div>`)
+    return header('工作区概览', addBtn()) + panel('', `<div class="blank">${tile('MessagesSquare')}<h2>从一组评论开始</h2><p>粘贴 B 站动态链接，导入评论文件，或提取静态网页正文。<br>原始记录和分析结果保存在你的电脑上。</p><div class="tools">${B('导入评论','Upload','importDialog()','primary')}${B('载入示例数据','CirclePlay','demo()')}</div></div>`) + `<div class="three">${[['数据中心','筛选原评、星标和批量导出',2],['评论洞察','对比话题、情感和代表原评',4],['图表工作室','配置图表和下载快照',6]].map(([t,d,i])=>panel(t,`<small>${d}</small>`,ib('ArrowRight',`go(${i})`,t))).join('')}</div>` + panel('本地工作区', `<div class="between"><span class="mono">${esc(s.path)}</span>${B('打开其他工作区','FolderOpen','workspace()')}</div>`)
 }
 async function demo() {
     toast('正在生成本地示例…');
@@ -84,7 +85,7 @@ async function demo() {
 }
 
 function help() {
-    modal('DataScope · 快速上手', `<div class="stack"><p>先导入 CSV、JSON 或保存的 HTML，再进入数据中心筛选。点击评论可校正情感，勾选后可联合分析。</p><p>日期范围以库中最新有效发表日期为准。无日期评论只进入内容分析。情感判断采用本地词典规则，建议人工复核反讽和多重否定。</p><p class="sub">Ctrl + K 搜索　·　Ctrl + F 筛选评论　·　Esc 关闭弹窗</p>${B('导入评论','Upload','importDialog()','primary')}</div>`)
+    modal('DataScope · 快速上手', `<div class="stack"><p>点击新建采集，粘贴 B 站动态 URL 或静态网页链接，预览后保存。可在采集任务中查看每次任务的最新结果，也可导入本地文件。点击评论可校正情感，勾选后可联合分析。</p><p>日期范围以库中最新有效发表日期为准。无日期评论只进入内容分析。情感判断采用本地词典规则，建议人工复核反讽和多重否定。</p><p class="sub">Ctrl + K 搜索　·　Ctrl + F 筛选评论　·　Esc 关闭弹窗</p>${B('导入评论','Upload','importDialog()','primary')}</div>`)
 }
 
 function saveFile(name, body) {
@@ -135,9 +136,9 @@ async function detail(id) {
     modal('评论详情', `<div class="stack"><div class="flex">${cover(r.src)}<div class="grow"><b>${esc(s.tasks[r.src].name)}</b><small>${r.stamp}　·　${r.reply?'楼中楼':'一级评论'}　·　${r.like??'未知'} 赞</small></div>${badge(r.e)}</div>${parent?'<div class="box sub">上文　'+esc(parent.text)+'</div>':''}<p class="quote">${esc(r.text)}</p><div class="sub">主题　${subjects[r.t]||other}　·　编号 ${r.id}</div><div class="form"><label>人工校正情感${select('fix',emo,emo[r.e])}</label></div>${versions.length?'<details><summary>历史版本</summary>'+versions.map(v=>`<p class="sub">${v.at} · ${v.likes??'未知'} 赞<br>${esc(v.body)}</p>`).join('')+'</details>':''}<div class="between">${B(r.star?'取消星标':'添加星标','Star',`star(${id})`)}${B('保存校正','Check',`mutate('override',[${id}],$('fix').selectedIndex)`,'primary')}</div></div>`)
 }
 
-function newTask(k = 0) {
+function newTask(k = 2) {
     modal('新建采集任务', `<div class="form" id="taskForm" data-mode="${k}">
-        <label>数据来源${select('mode',[[0,'B 站评论文件'],[1,'通用评论文件'],[2,'静态网页']],k,'changeTaskMode()', '数据来源')}</label>
+        <label>数据来源${select('mode',[[2,'网页链接（B 站动态 / 静态网页）'],[0,'B 站评论文件'],[1,'通用评论文件']],k,'changeTaskMode()', '数据来源')}</label>
         <label>任务名称<input id="tname" maxlength="60" placeholder="可留空，默认使用文件名或网页域名"></label>
         <label class="bili-only">关联来源（选填）<input id="biliUrl" placeholder="BV 号、动态或图文链接"></label>
         <p class="file-only sub">
@@ -147,13 +148,14 @@ function newTask(k = 0) {
         </p>
         <label class="file-only">本地 HTML 选择器（CSV、JSON 可忽略）<input id="selector" value=".comment .text"></label>
         <div class="form web-only">
-            <label>网页地址<input id="sourceUrl" placeholder="https://example.org/news" oninput="resetWebPreview(true)"></label>
+            <label>网页地址<input id="sourceUrl" placeholder="粘贴 B 站动态链接或静态网页地址" oninput="resetWebPreview(true)"></label>
+            <p class="opus-note sub">自动读取 B 站动态的公开热评首页和随附回复。仅单次采样，实际条数取决于平台返回。</p>
             <div class="task-options">
                 <label>评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
                 <label>采集周期${select('freq',[[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']],0,'','采集周期')}</label>
             </div>
-            <label class="line"><input type="checkbox" id="consent">已确认该网页允许自动采集</label>
-            ${B('预览前五条','Eye','submitTask(true)')}
+            <label class="line"><input type="checkbox" id="consent"><span id="consentHint">已确认该网页允许自动采集</span></label>
+            ${B('预览采集结果','Eye','submitTask(true)')}
             <div id="webPreview" class="sub"></div>
         </div>
         <div class="warn" role="status"></div>
@@ -162,14 +164,23 @@ function newTask(k = 0) {
 
 function resetWebPreview(urlChanged = false) {
     $('webPreview').textContent = ''
-    if (urlChanged) $('consent').checked = false
+    const form = $('taskForm')
+    delete form.dataset.ticket
+    form.querySelector('.warn').textContent = ''
+    $('pop').querySelector('.actions .primary').textContent = $('mode').value==='2' ? '开始采集' : '选择文件并导入'
+    if (urlChanged) {
+        $('consent').checked = false
+        let host = ''
+        try { host = new URL($('sourceUrl').value.trim()).hostname } catch {}
+        form.dataset.bili = String(/(^|\.)bilibili\.com\.?$/i.test(host))
+        $('consentHint').textContent = form.dataset.bili==='true' ? '我了解本次仅读取公开热评样本' : '已确认该网页允许自动采集'
+    }
 }
 
 function changeTaskMode() {
     const mode = $('mode').value
     $('taskForm').dataset.mode = mode
     $('taskForm').querySelector('.warn').textContent = ''
-    $('pop').querySelector('.actions .primary').textContent = mode === '2' ? '开始采集' : '选择文件并导入'
     resetWebPreview(true)
 }
 
@@ -177,14 +188,16 @@ function taskParams(preview) {
     const mode = $('mode').value
     const web = mode === '2'
     const url = web ? $('sourceUrl').value.trim() : mode === '0' ? $('biliUrl').value.trim() : ''
-    if (web && !$('consent').checked) throw Error('请确认自动采集许可')
+    const bili = web && $('taskForm').dataset.bili === 'true'
+    if (web && !$('consent').checked) throw Error(bili?'请先确认采集范围':'请确认自动采集许可')
     if (web && !/^https?:\/\/\S+$/i.test(url)) throw Error('请填写网页 URL')
     return {
-        name: $('tname').value.trim() || (web ? new URL(url).hostname : ''),
+        name: $('tname').value.trim() || (web && !bili ? new URL(url).hostname : ''),
         url,
         selector: $(web ? 'webSelector' : 'selector').value.trim(),
         preview,
-        freq: web ? +$('freq').value : 0
+        ticket: web && !preview ? $('taskForm').dataset.ticket : undefined,
+        freq: web && !bili ? +$('freq').value : 0
     }
 }
 
@@ -192,27 +205,60 @@ function importDialog() {
     newTask(1)
 }
 
+function taskError(message) {
+    failure(message)
+    $('taskForm').querySelector('.warn').scrollIntoView({block:'nearest'})
+}
+
 async function submitTask(preview) {
     const web = $('mode').value === '2'
-    const params = taskParams(preview)
+    let params
+    try { params = taskParams(preview) }
+    catch (e) { return taskError(e.message) }
     const form = $('taskForm')
     const controls = $$('#pop button, #pop input, #pop select')
     const warning = form.querySelector('.warn')
+    if (preview) resetWebPreview()
     controls.forEach(el => el.disabled = true)
-    warning.textContent = '处理中…'
+    warning.textContent = web ? '正在读取网页和评论，请稍候…' : '处理中…'
+    const button = $('pop').querySelector('.actions .primary')
+    const label = button.textContent
+    button.textContent = preview ? '正在预览…' : '正在保存…'
+    let nextLabel = label
+    form.setAttribute('aria-busy','true')
     try {
         let res = await rpc(web ? 'web' : 'import', params)
         if (preview) {
-            if (form.isConnected) $('webPreview').textContent = res.join(' / ') || '未匹配到文本，请检查选择器'
+            if (!form.isConnected || !$('pop').open) return
+            form.dataset.ticket = res.ticket
+            nextLabel = '保存 ' + N(res.count) + ' 条'
+            $('webPreview').innerHTML = `<b>实际获取 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
+                <div>预览前 ${res.examples.length} 条，5 分钟内可直接保存本批数据</div>
+                ${res.examples.map((x,i)=>`<p>${i+1}. ${esc(x)}</p>`).join('')}`
+            $('webPreview').scrollIntoView({block:'nearest'})
             return
         }
-        closePop();
-        await sync();
+        const current = form.isConnected && $('pop').open
+        if (current) closePop()
+        await sync()
+        if (!current) return toast(res.message)
+        if (web) return showResults(res.id)
         go(1);
         modal('数据已保存', `<p>${esc(res.message)}</p><div class="actions">${B('查看数据','Database',`taskData(${res.id})`)}${B('查看评论洞察','MessagesSquare',`src=${res.id};focusIds=null;go(4)`,'primary')}</div>`)
+    } catch (e) {
+        if (!form.isConnected || !$('pop').open) throw e
+        if (e.message !== 'cancel') {
+            if (params.ticket) {
+                resetWebPreview()
+                nextLabel = '开始采集'
+            }
+            taskError(e.message)
+        }
     } finally {
+        form.removeAttribute('aria-busy')
         controls.forEach(el => el.disabled = false)
-        warning.textContent = ''
+        button.textContent = nextLabel
+        if (warning.textContent.endsWith('…')) warning.textContent = ''
     }
 }
 
@@ -224,12 +270,20 @@ async function runTask(id, once = false) {
     let t = s.tasks[id];
     if (once || !t.minutes) {
         closePop();
+        if ($('runAgain')) {
+            $('runAgain').disabled = true
+            $('runAgain').textContent = '更新中…'
+        }
         toast('正在更新…');
         try {
             let res = await rpc('refresh', {
                 id
             });
             toast(res.message)
+            if (view===1 && tab===5 && resultId===id) {
+                resultFilter = '全部'
+                resultPage = 0
+            }
         } finally {
             await sync()
         }
@@ -297,5 +351,5 @@ function settings() {
     if (tab === 0) return h + panel('个性化', setting('应用主题', '更改整个工作区的配色', select('theme', ['浅色', '深色', '跟随系统'], config.theme, `preference('theme',this.value)`)) + setting('关闭窗口后最小化到托盘', '后台继续执行当前工作区网页任务', sw('tray'))) + panel('本地工作区', setting(esc(s.name), esc(s.path), B('管理工作区', 'FolderOpen', 'workspace()')))
     if (tab === 1) return h + panel('存储位置', setting('当前工作区', esc(s.path), B('迁移到新目录', 'HardDrive', `chooseFolder('move')`)) + setting('独立工作区', '支持打开备份副本，迁移时保留原库。', spaceButtons())) + panel('备份与恢复', setting('数据库备份', N(s.db.length) + ' 条评论 · 包含所有任务、分析报告和配置', B('创建快照', 'Save', `chooseFolder('backup')`)))
     if (tab === 2) return h + panel('可选 AI 服务', setting('启用 AI 图表推荐', '只发送用户主动提交的提示词。服务只返回图表类型。', sw('ai')) + `<div class="box">兼容 Chat Completions。通过系统环境变量设置 DATASCOPE_AI_URL（完整 HTTPS 接口）、DATASCOPE_AI_KEY、DATASCOPE_AI_MODEL 后重启应用。密钥不会保存到工作区。</div>` + B('进入 AI 助手', 'Sparkles', 'go(8)', 'link'))
-    return h + panel('DataScope 0.1.1', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
+    return h + panel('DataScope 0.2.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
 }

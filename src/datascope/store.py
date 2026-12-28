@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .analysis import LABELS, analyze, sentiment, terms
+from .bilibili import fetch_replies
 from .sources import CST, fetch, normalize, now, read_payload
 
 SCHEMA = """
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS history(id INTEGER REFERENCES comments(id) ON DELETE 
     at TEXT, body TEXT, likes INTEGER);
 CREATE INDEX IF NOT EXISTS versions ON history(id);
 CREATE TABLE IF NOT EXISTS logs(task INTEGER, msg TEXT,date TEXT);
+CREATE TABLE IF NOT EXISTS captures(task INTEGER PRIMARY KEY REFERENCES tasks(id), info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT);
 PRAGMA user_version=1;
 """
@@ -60,7 +62,7 @@ class Store:
             raise
         return str(path.parent)
 
-    def ingest(self, items, name, url, kind="文件导入", selector="", freq=0):
+    def ingest(self, items, name, url, kind="文件导入", selector="", freq=0, *, capture=None):
         stamp = now()
         rows = [row for item in items if (row := normalize(item))]
         if not rows:
@@ -90,6 +92,7 @@ class Store:
                     "INSERT INTO tasks VALUES(?,?,?,?,?,?,0,?)",
                     (ident, name, kind, url, selector, freq, time.time() + 60 * freq),
                 )
+            received = {}
             for r in rows:
                 text = r["text"]
                 tag = r["key"]
@@ -100,6 +103,11 @@ class Store:
                     copies[digest] += 1
                     tag = f"hash:{digest}:{copies[digest]}"
                 tag = str(tag)
+                if kind == "网页" and tag in received:
+                    raise ValueError(
+                        "网页中的记录标识重复，请选择带唯一 id 或 data-id 的正文元素。"
+                    )
+                received[tag] = r["parent"] != "0"
                 prev = db.execute(
                     "SELECT * FROM comments WHERE src=? AND external=?", (ident, tag)
                 ).fetchone()
@@ -129,6 +137,23 @@ class Store:
                     )
                     updated += 1
             msg = f"新增 {added} 条，更新 {updated} 条"
+            if kind == "网页":
+                keys = [
+                    r["id"]
+                    for r in db.execute("SELECT id,external FROM comments WHERE src=?", (ident,))
+                    if r["external"] in received
+                ]
+                info = {
+                    "at": stamp,
+                    **(capture or {}),
+                    "ids": keys,
+                    "count": len(keys),
+                    "replies": sum(received.values()),
+                    "added": added,
+                    "updated": updated,
+                }
+                db.execute("INSERT OR REPLACE INTO captures VALUES(?,?)", (ident, json.dumps(info)))
+                msg = f"采集 {len(keys)} 条，" + msg
             db.execute("INSERT INTO logs VALUES(?,?,?)", (ident, msg, stamp))
         return {"id": ident, "message": msg, "added": added, "updated": updated}
 
@@ -170,12 +195,25 @@ class Store:
     def refresh(self, ident):
         with self.connect() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=? AND type='网页'", (ident,)).fetchone()
+            previous = db.execute("SELECT info FROM captures WHERE task=?", (ident,)).fetchone()
         if not task:
             raise ValueError("请选择网页任务")
         try:
-            data = fetch(task["url"], task["selector"])
+            thread = json.loads(previous[0]).get("thread") if previous else None
+            if thread:
+                data, total = fetch_replies(task["url"], thread)
+                info = {"thread": thread, "total": total}
+            else:
+                data = fetch(task["url"], task["selector"])
+                info = {}
             return self.ingest(
-                data, task["name"], task["url"], "网页", task["selector"], task["freq"]
+                data,
+                task["name"],
+                task["url"],
+                "网页",
+                task["selector"],
+                task["freq"],
+                capture=info,
             )
         except Exception as exc:
             with self.connect() as db:
@@ -208,7 +246,11 @@ class Store:
     def snapshot(self):
         with self.connect() as db:
             tasks = [dict(t) for t in db.execute("SELECT * FROM tasks ORDER BY id")]
+            captures = {
+                r[0]: json.loads(r[1]) for r in db.execute("SELECT task,info FROM captures")
+            }
             for task in tasks:
+                task["capture"] = captures.get(task["id"])
                 task["status"] = (
                     ("已暂停" if task["paused"] else "监控中") if task["freq"] else "已完成"
                 )

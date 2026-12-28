@@ -103,7 +103,7 @@ def fetch(url, selector):
     if not host or parts.scheme not in {"http", "https"} or parts.username or parts.password:
         raise ValueError("请填写有效 HTTP(S) 网页地址")
     if any(host == h or host.endswith("." + h) for h in ["bilibili.com", "b23.tv", "bilibili.tv"]):
-        raise ValueError("B 站请使用有权使用的评论导出文件。")
+        raise ValueError("请通过新建采集中的网页链接读取 B 站动态，或使用评论文件。")
     with httpx.stream(
         "GET",
         url,

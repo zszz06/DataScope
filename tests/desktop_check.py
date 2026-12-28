@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from datascope.app import QApplication, QTimer, Window
 from datascope.service import Service
@@ -10,7 +11,7 @@ from datascope.service import Service
 SCRIPT = """
 (async () => {
     go(1)
-    newTask()
+    newTask(0)
     const dialog = $('pop'), mode = $('mode'), name = $('tname')
     const position = () => JSON.stringify([dialog.getBoundingClientRect(),mode.getBoundingClientRect()])
     const initial = position()
@@ -46,6 +47,12 @@ SCRIPT = """
     importDialog()
     if ($('tname').value || $('mode').value !== '1') throw Error('Old draft retained')
     closePop()
+    newTask()
+    if ($('mode').value !== '2') throw Error('Web link should be the default')
+    $('sourceUrl').value = 'https://www.bilibili.com/opus/123456'
+    $('sourceUrl').dispatchEvent(new Event('input'))
+    if ($('webSelector').offsetWidth || $('freq').offsetWidth) throw Error('Static controls shown')
+    closePop()
     await demo()
     const total=s.db.length
     if (total<100) throw Error("no sample")
@@ -67,6 +74,20 @@ SCRIPT = """
     await mutate('bin',[id],1)
     await mutate('bin',[id],0)
     await preference('theme','深色')
+    newTask()
+    $('sourceUrl').value = 'https://example.org/'
+    $('sourceUrl').dispatchEvent(new Event('input'))
+    $('consent').checked = true
+    await submitTask(true)
+    if (!$('taskForm').dataset.ticket || $('webPreview').querySelector('img'))
+        throw Error('Unsafe or missing preview')
+    await submitTask(false)
+    if (view!==1 || tab!==5 || $$('.sample-row').length!==2) throw Error('Missing collection results')
+    go(0)
+    document.querySelector('.result-link').click()
+    if ($$('.sample-row').length!==2) throw Error('Recent results shortcut')
+    analyzeResult(resultId)
+    if (scoped().length!==2) throw Error('Sample scope')
     const views=JSON.parse(checkViews())
     for(let i=0;i<10;i++){
         go(i)
@@ -115,7 +136,11 @@ def main():
 
         QTimer.singleShot(1000, ready)
         QTimer.singleShot(35000, lambda: finish("timeout"))
-        status = app.exec()
+        rows = [{"text": "<img src=x>正文"}, {"text": "第二条"}]
+        with patch("datascope.service.fetch", return_value=rows) as fetch:
+            status = app.exec()
+            if not status:
+                fetch.assert_called_once()
         w.bridge.executor.shutdown()
         if not status:
             state = Service(base).store.snapshot()

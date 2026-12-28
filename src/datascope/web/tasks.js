@@ -18,6 +18,76 @@ function logs() {
 }
 
 function taskPage() {
+    if (tab===5 && s.tasks[resultId]?.capture) return resultView(s.tasks[resultId])
     let list = s.tasks.filter(t => !tab || t.status === ['', '监控中', '已暂停', '已完成'][tab])
-    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + tabs(['全部任务', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
+    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult() : '') + tabs(['全部任务', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.capture?.thread?'B 站动态':t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
+}
+
+let resultId = -1, resultFilter = '全部', resultPage = 0
+
+function showResults(id) {
+    resultId = id
+    resultFilter = '全部'
+    resultPage = 0
+    go(1, 5)
+}
+
+function latestCapture() {
+    return s?.tasks.filter(t => t.capture).sort((a,b) => b.capture.at.localeCompare(a.capture.at))[0]
+}
+
+function recentResult() {
+    const task = latestCapture()
+    if (!task) return ''
+    const c = task.capture
+    return `<button class="result-link" onclick="showResults(${task.id})">
+        ${tile('CloudDownload')}<span class="grow ellipsis"><b>最近采集　${esc(task.name)}</b>
+        <small>${esc(c.at.slice(0,16).replace('T',' '))}　·　采集 ${N(c.count)} 条　·　新增 ${N(c.added)} 条${c.thread?'　·　B 站热评样本':''}</small></span>
+        查看采集结果 ${I('ArrowRight')}</button>`
+}
+
+function resultRows(task) {
+    const ids = new Set(task.capture.ids)
+    return s.db.filter(r => r.src === task.id && ids.has(r.id) && !r.bin)
+        .sort((a,b) => (b.like??-1) - (a.like??-1))
+}
+
+function analyzeResult(id) {
+    src = id
+    focusIds = new Set(resultRows(s.tasks[id]).map(r => r.id))
+    go(4)
+}
+
+function resultView(t) {
+    const c = t.capture, a = resultRows(t), web = !!c.thread
+    const date = esc(c.at.slice(0,19).replace('T',' '))
+    const stat = (label,value,help) => `<div><span>${label}</span><strong>${value}</strong><small>${help}</small></div>`
+    const controls = B('全部任务','PanelLeft','go(1)') + B('再次采集','RefreshCw',`runTask(${t.id},true)`,'','id="runAgain"') +
+        (a.length ? B('分析本次样本','ChartColumnBig',`analyzeResult(${t.id})`,'primary') : '')
+    const notice = web ? '仅含公开热评首页及随附回复，未展开全部楼中楼。样本不能代表完整评论区。' : '统计本次由 CSS 选择器匹配到的非空正文。'
+    const metrics = stat('实际采集',N(c.count),`新增 ${N(c.added)} · 更新 ${N(c.updated)}`) +
+        (web ? stat('一级评论',N(c.count-c.replies),'热评首页') + stat('楼中楼',N(c.replies),'随附回复') +
+            stat('平台显示总数',c.total==null?'—':N(c.total),'采集时接口返回') :
+            stat('已有记录',N(c.count-c.added),'含更新记录') + stat('任务累计',N(s.db.filter(r=>r.src===t.id&&!r.bin).length),'不含回收站'))
+    const options = web ? ['全部','一级评论','楼中楼'] : ['全部']
+    const filtered = a.filter(r => resultFilter==='全部' || r.reply===(resultFilter==='楼中楼'))
+    resultPage = Math.min(resultPage, Math.floor(Math.max(0,filtered.length-1)/20))
+    const start = resultPage*20
+    const filter = `<div class="seg">${options.map(label=>B(label,'',`resultFilter='${label}';resultPage=0;render()`,label===resultFilter?'ghost on':'ghost')).join('')}</div>`
+    const list = filtered.slice(start,start+20).map(r => `<button class="sample-row" onclick="detail(${r.id})">
+        <span class="grow"><span class="sample-body">${esc(r.text.slice(0,250))}${r.text.length>250?'…':''}</span>
+        <small>${web?(r.reply?'楼中楼':'一级评论')+'　·　':''}${esc(r.stamp)}</small></span>
+        ${r.like==null?'':`<span class="sample-likes">${I('ThumbsUp',14)} ${N(r.like)}</span>`}${I('ChevronRight',15)}</button>`).join('')
+    const pages = filtered.length>20?`<div class="tools">${start?B('上一页','','resultPage--;render()'):''} ${start+1} – ${Math.min(start+20,filtered.length)} / ${N(filtered.length)} ${start+20<filtered.length?B('下一页','','resultPage++;render()'):''}</div>`:''
+    const log = s.logs.find(l=>l.task===t.id)
+    return header('采集结果',controls) +
+        `<section class="panel result-summary"><div class="flex">${tile(web?'MessagesSquare':'CloudDownload')}
+        <div class="grow ellipsis"><h2 class="ellipsis">${esc(t.name)}</h2>
+        <small class="ellipsis" title="${esc(t.url)}">${esc(t.url)}</small></div>
+        <span class="sub">上次成功　${date}</span></div>
+        <div class="result-stats">${metrics}</div>
+        <div class="sub">${notice}${a.length!==c.count?` 当前可见 ${N(a.length)} 条，已排除移入回收站或删除的记录。`:''}</div>
+        ${log?.msg.startsWith('采集失败')?`<p class="warn">${esc(log.msg)}，保留上次结果。</p>`:''}</section>` +
+        panel(web?'评论原文 · 按点赞排序':'采集原文',(list||empty('没有可见的记录'))+pages,
+            `<div class="tools">${web?filter:''}${B('任务全部数据','ArrowRight',`taskData(${t.id})`,'link')}</div>`,'sample-list')
 }

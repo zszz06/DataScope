@@ -21,3 +21,4 @@ DataScope*.html
 pytest-of-*/
 *.cache
 .venv*/
+workspaces/

@@ -165,6 +165,10 @@ function queryData() {
     render()
 }
 document.addEventListener('keydown', e => {
+    if ($('pop').open && $('taskForm')?.getAttribute('aria-busy')==='true') {
+        if (e.key==='Escape' || (e.ctrlKey && e.key.toLowerCase()==='k')) e.preventDefault()
+        return
+    }
     if (e.ctrlKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchAll()

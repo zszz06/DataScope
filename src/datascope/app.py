@@ -6,15 +6,18 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from datascope.bilibili import opus_url
 from datascope.service import Service
 
 # isort: split
-from PySide6.QtCore import QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
+
+from datascope.opus_reader import OpusReader
 
 WEB = Path(__file__).parent / "web"
 
@@ -37,9 +40,30 @@ class Bridge(QObject):
         self.service = service
         self.executor = ThreadPoolExecutor(max_workers=1)
 
+    @Property(bool, constant=True)
+    def openResults(self):
+        return self.window.open_results
+
     @Slot(int, str, str)
     def request(self, num, op, raw):
         p = json.loads(raw)
+        if op == "web" and not p.get("ticket"):
+            try:
+                url = opus_url(p["url"])
+            except ValueError as exc:
+                self.answer.emit(num, json.dumps({"error": str(exc)}))
+                return
+            if url:
+
+                def resolved(thread, error):
+                    if error:
+                        self.answer.emit(num, json.dumps({"error": error}))
+                    else:
+                        p["thread"] = thread
+                        self.executor.submit(self.handle, num, op, p)
+
+                OpusReader(self, url, resolved)
+                return
         if op in {"workspace", "import", "export"}:
             if op == "workspace":
                 path = QFileDialog.getExistingDirectory(self.window, "选择本地工作区目录")
@@ -81,8 +105,9 @@ class Bridge(QObject):
 
 
 class Window(QWebEngineView):
-    def __init__(self, service):
+    def __init__(self, service, open_results=False):
         super().__init__()
+        self.open_results = open_results
         self.errors = []
         self.setWindowTitle("DataScope · 评论分析工作台")
         self.resize(1310, 855)
@@ -125,6 +150,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--home", type=Path)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--results", action="store_true")
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("DataScope")
@@ -133,7 +159,7 @@ def main():
     )
     try:
         service = Service(base)
-        window = Window(service)
+        window = Window(service, args.results)
     except Exception as err:
         QMessageBox.critical(None, "DataScope", str(err))
         return 1
