@@ -6,7 +6,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from datascope.bilibili import opus_url
+from datascope.bilibili import bili_url
 from datascope.service import Service
 
 # isort: split
@@ -49,11 +49,11 @@ class Bridge(QObject):
         p = json.loads(raw)
         if op == "web" and not p.get("ticket"):
             try:
-                url = opus_url(p["url"])
+                url = bili_url(p["url"])
             except ValueError as exc:
                 self.answer.emit(num, json.dumps({"error": str(exc)}))
                 return
-            if url:
+            if url and "/opus/" in url:
 
                 def resolved(thread, error):
                     if error:
@@ -85,7 +85,7 @@ class Bridge(QObject):
             return
         if op == "chooseRoots":
             path = QFileDialog.getOpenFileName(
-                self.window, "选择同一动态的一级评论文件", "", "评论文件 (*.json *.csv)"
+                self.window, "选择同一评论区的一级评论文件", "", "评论文件 (*.json *.csv)"
             )[0]
             self.answer.emit(num, json.dumps({"result": path}))
             return

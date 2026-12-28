@@ -49,6 +49,14 @@ SCRIPT = """
     closePop()
     newTask()
     if ($('mode').value !== '2') throw Error('Web link should be the default')
+    for (const value of ['BV1AbcDef123','https://www.bilibili.com/video/BV1AbcDef123/?p=2','https://m.bilibili.com/video/BV1AbcDef123']) {
+        $('sourceUrl').value = value
+        $('sourceUrl').dispatchEvent(new Event('input'))
+        if (!isBiliSource() || $('consent').checked || $('webSelector').offsetWidth || !$('rootPct').offsetWidth || sourceIdentity(value)!=='video:BV1AbcDef123') throw Error('Video input')
+        $('consent').checked=true
+        const sample=taskParams(true).sampling
+        if (sample.rootPct!==50 || sample.mode!=='random' || !sample.expand || !sample.widen) throw Error('Video settings')
+    }
     $('sourceUrl').value = 'https://www.bilibili.com/opus/123456'
     $('sourceUrl').dispatchEvent(new Event('input'))
     if ($('webSelector').offsetWidth || $('freq').offsetWidth) throw Error('Static controls shown')

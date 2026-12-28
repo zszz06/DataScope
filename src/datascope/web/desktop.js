@@ -78,7 +78,7 @@ function checkViews() {
 }
 
 function welcome() {
-    return header('工作区概览', addBtn()) + panel('', `<div class="blank">${tile('MessagesSquare')}<h2>从一组评论开始</h2><p>粘贴 B 站动态链接，导入评论文件，或提取静态网页正文。<br>原始记录和分析结果保存在你的电脑上。</p><div class="tools">${B('导入评论','Upload','importDialog()','primary')}${B('载入示例数据','CirclePlay','demo()')}</div></div>`) + `<div class="three">${[['数据中心','筛选原评、星标和批量导出',2],['评论洞察','对比话题、情感和代表原评',4],['图表工作室','配置图表和下载快照',6]].map(([t,d,i])=>panel(t,`<small>${d}</small>`,ib('ArrowRight',`go(${i})`,t))).join('')}</div>` + panel('本地工作区', `<div class="between"><span class="mono">${esc(s.path)}</span>${B('打开其他工作区','FolderOpen','workspace()')}</div>`)
+    return header('工作区概览', addBtn()) + panel('', `<div class="blank">${tile('MessagesSquare')}<h2>从一组评论开始</h2><p>粘贴 BV 号、B 站视频或动态链接，导入评论文件，或提取静态网页正文。<br>原始记录和分析结果保存在你的电脑上。</p><div class="tools">${B('导入评论','Upload','importDialog()','primary')}${B('载入示例数据','CirclePlay','demo()')}</div></div>`) + `<div class="three">${[['数据中心','筛选原评、星标和批量导出',2],['评论洞察','对比话题、情感和代表原评',4],['图表工作室','配置图表和下载快照',6]].map(([t,d,i])=>panel(t,`<small>${d}</small>`,ib('ArrowRight',`go(${i})`,t))).join('')}</div>` + panel('本地工作区', `<div class="between"><span class="mono">${esc(s.path)}</span>${B('打开其他工作区','FolderOpen','workspace()')}</div>`)
 }
 async function demo() {
     toast('正在生成本地示例…');
@@ -88,7 +88,7 @@ async function demo() {
 }
 
 function help() {
-    modal('DataScope · 快速上手', `<div class="stack"><p>点击新建采集，粘贴 B 站动态 URL 或静态网页链接，预览后保存。可在采集任务中查看每次任务的最新结果，也可导入本地文件。点击评论可校正情感，勾选后可联合分析。</p><p>日期范围以库中最新有效发表日期为准。无日期评论只进入内容分析。情感判断采用本地词典规则，建议人工复核反讽和多重否定。</p><p class="sub">Ctrl + K 搜索　·　Ctrl + F 筛选评论　·　Esc 关闭弹窗</p>${B('导入评论','Upload','importDialog()','primary')}</div>`)
+    modal('DataScope · 快速上手', `<div class="stack"><p>点击新建采集，输入 BV 号、B 站视频链接、动态链接或静态网页地址，预览后保存。可在采集任务中查看每次任务的最新结果，也可导入本地文件。点击评论可校正情感，勾选后可联合分析。</p><p>日期范围以库中最新有效发表日期为准。无日期评论只进入内容分析。情感判断采用本地词典规则，建议人工复核反讽和多重否定。</p><p class="sub">Ctrl + K 搜索　·　Ctrl + F 筛选评论　·　Esc 关闭弹窗</p>${B('导入评论','Upload','importDialog()','primary')}</div>`)
 }
 
 function saveFile(name, body) {
@@ -144,10 +144,23 @@ function groupChoices() {
     return select('taskGroup',[['','未分组（总目录）'],...names,[':new','＋ 新建分组…']],'','chooseTaskGroup()','所属分组')
 }
 
+function videoCode(value) {
+    const code=value.trim()
+    if (/^BV1[a-z0-9]{9}$/i.test(code)) return 'BV'+code.slice(2)
+    if (/^av[1-9][0-9]{0,18}$/i.test(code)) return 'av'+code.slice(2)
+    return ''
+}
+
 function sourceIdentity(value) {
+    const code=videoCode(value)
+    if (code) return 'video:'+code
     try {
         const url=new URL(value.trim())
         const host=url.hostname.toLowerCase()
+        if (['www.bilibili.com','m.bilibili.com','bilibili.com'].includes(host)) {
+            const video=videoCode(url.pathname.match(/^\/video\/([^/]+)\/?$/)?.[1]||'')
+            if (video) return 'video:'+video
+        }
         const match=host==='t.bilibili.com' ? url.pathname.match(/^\/(\d+)\/?$/)
             : ['www.bilibili.com','bilibili.com'].includes(host) && url.pathname.match(/^\/opus\/(\d+)\/?$/)
         if (match) return 'opus:'+match[1]
@@ -155,11 +168,11 @@ function sourceIdentity(value) {
     return value.trim()
 }
 
-function suggestTaskGroup() {
+function suggestTaskGroup(resolved="") {
     const control=$('taskGroup')
     if (control.dataset.manual) return
     const field=[$('biliUrl'),null,$('sourceUrl')][+$('mode').value]
-    const source=sourceIdentity(field?.value||'')
+    const source=sourceIdentity(resolved||field?.value||'')
     const matches=new Set(taskLibrary.filter(t=>source && sourceIdentity(t.url||'')===source).map(t=>t.group))
     control.value=matches.size===1 ? [...matches][0] : ''
     showTaskDestination()
@@ -184,8 +197,8 @@ function showTaskDestination() {
 
 function newTask(k = 2, group = null) {
     modal('新建采集任务', `<div class="form" id="taskForm" data-mode="${k}">
-        <label>数据来源${select('mode',[[2,'网页链接（B 站动态 / 静态网页）'],[0,'B 站评论文件'],[1,'通用评论文件']],k,'changeTaskMode()', '数据来源')}</label>
-        <label>任务名称<input id="tname" maxlength="60" placeholder="可留空，默认使用文件名或网页域名"></label>
+        <label>数据来源${select('mode',[[2,'在线采集（BV 号 / 视频 / 动态 / 静态网页）'],[0,'B 站评论文件'],[1,'通用评论文件']],k,'changeTaskMode()', '数据来源')}</label>
+        <label>任务名称<input id="tname" maxlength="60" placeholder="可留空，默认使用视频标题、文件名或网页域名"></label>
         <div class="workspace-dest"><div class="group-fields"><label>所属分组 ${groupChoices()}</label><small id="groupHint"></small></div>
         <input id="newGroupName" aria-label="新分组名称" placeholder="输入分组名称，如明日方舟" maxlength="42" oninput="showTaskDestination()" hidden>
         <span class="mono" id="groupPath"></span>
@@ -199,8 +212,8 @@ function newTask(k = 2, group = null) {
         <label class="file-only">本地 HTML 选择器（CSV、JSON 可忽略）<input id="selector" value=".comment .text"></label>
         <label class="line file-only"><input id="fileSampling" type="checkbox">抽样导入并合并相似评论</label>
         <div class="form web-only">
-            <label>网页地址<input id="sourceUrl" placeholder="粘贴 B 站动态链接或静态网页地址" oninput="resetWebPreview(true)"></label>
-            <p class="opus-note sub">可扩展一级评论的排序与分页，或补充同一动态的评论文件。</p>
+            <label>网页地址或 BV 号<input id="sourceUrl" placeholder="输入 BV 号，或粘贴 B 站视频、动态及静态网页链接" oninput="resetWebPreview(true)"></label>
+            <p class="opus-note sub">可分层抽取一级评论和楼中楼。视频各分 P 共用同一评论区。</p>
             <div class="task-options">
                 <label>评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
                 <label>采集周期${select('freq',[[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']],0,'','采集周期')}</label>
@@ -234,7 +247,8 @@ function resetWebPreview(urlChanged = false) {
         if ($('rootFile')?.dataset.path) setRootsFile()
         let host = ''
         try { host = new URL($('sourceUrl').value.trim()).hostname } catch {}
-        form.dataset.bili = String(/(^|\.)bilibili\.com\.?$/i.test(host))
+        const value=$('sourceUrl').value.trim()
+        form.dataset.bili = String(/^(bv|av)/i.test(value) || /(^|\.)(bilibili\.com|b23\.tv)\.?$/i.test(host))
         $('consentHint').textContent = form.dataset.bili==='true' ? '我了解本次仅在公开可见范围内采样' : '已确认该网页允许自动采集'
     }
 }
@@ -256,7 +270,7 @@ function taskParams(preview) {
     const group=taskGroupName()
     if ($('taskGroup').value===':new' && !group) throw Error('请输入分组名称')
     if (web && !$('consent').checked) throw Error(bili?'请先确认采集范围':'请确认自动采集许可')
-    if (web && !/^https?:\/\/\S+$/i.test(url)) throw Error('请填写网页 URL')
+    if (web && !videoCode(url) && !/^https?:\/\/\S+$/i.test(url)) throw Error('请输入完整视频链接、有效 BV 号或网页地址')
     return {
         name: $('tname').value.trim() || (web && !bili ? new URL(url).hostname : ''),
         url,
@@ -301,7 +315,10 @@ async function submitTask(preview) {
             if (!form.isConnected || !$('pop').open) return
             form.dataset.ticket = res.ticket
             nextLabel = '保存 ' + N(res.count) + ' 条'
-            $('webPreview').innerHTML = `<b>采集样本 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
+            const video=res.thread?.bvid
+            if(video) suggestTaskGroup(video)
+            $('webPreview').innerHTML = `${video?`<div class="quota-line"><b>B 站视频 · ${esc(video)}</b><br>${esc(res.thread.title)}</div>`:''}
+                <b>采集样本 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
                 ${samplingSummary(res.sample,res.count)}
                 <div>预览前 ${res.examples.length} 条，5 分钟内可直接保存本批数据</div>
                 ${res.examples.map((x,i)=>`<p>${i+1}. ${esc(x)}</p>`).join('')}`
@@ -480,5 +497,5 @@ function settings() {
     if (tab === 0) return h + panel('个性化', setting('应用主题', '更改整个工作区的配色', select('theme', ['浅色', '深色', '跟随系统'], config.theme, `preference('theme',this.value)`)) + setting('关闭窗口后最小化到托盘', '后台继续执行当前工作区网页任务', sw('tray'))) + panel('本地工作区', setting(esc(s.name), esc(s.path), B('管理工作区', 'FolderOpen', 'workspace()')))
     if (tab === 1) return h + panel('任务工作区',taskFolders()) + panel('存储位置', setting('当前工作区', esc(s.path), B('迁移到新目录', 'HardDrive', `chooseFolder('move')`)) + setting('独立工作区', '支持打开备份副本，迁移时保留原库。', spaceButtons())) + panel('备份与恢复', setting('数据库备份', N(s.db.length) + ' 条评论 · 包含所有任务、分析报告和配置', B('创建快照', 'Save', `chooseFolder('backup')`)))
     if (tab === 2) return h + panel('可选 AI 服务', setting('启用 AI 图表推荐', '只发送用户主动提交的提示词。服务只返回图表类型。', sw('ai')) + `<div class="box">兼容 Chat Completions。通过系统环境变量设置 DATASCOPE_AI_URL（完整 HTTPS 接口）、DATASCOPE_AI_KEY、DATASCOPE_AI_MODEL 后重启应用。密钥不会保存到工作区。</div>` + B('进入 AI 助手', 'Sparkles', 'go(8)', 'link'))
-    return h + panel('DataScope 0.4.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
+    return h + panel('DataScope '+esc(config.version), `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
 }

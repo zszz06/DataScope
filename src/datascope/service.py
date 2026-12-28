@@ -9,7 +9,8 @@ from pathlib import Path
 
 import httpx
 
-from .bilibili import collect_bili, expand_pool, fetch_replies, opus_url
+from . import __version__
+from .bilibili import SHORT, VIDEO, bili_url, collect_bili, expand_pool, fetch_replies, video_thread
 from .library import TaskLibrary
 from .sampling import options, sample, strata
 from .sources import CST, fetch, now
@@ -120,7 +121,7 @@ class Service:
     def collect(self, p):
         group = p.get("group", "")
         self.library.destination(group)
-        canonical = opus_url(p["url"])
+        canonical = bili_url(p["url"])
         url = canonical or p["url"]
         selector = "" if canonical else p["selector"].strip()
         settings = p.get("sampling") or {}
@@ -151,7 +152,11 @@ class Service:
         else:
             self.preview = None
             if canonical:
-                thread = p.get("thread")
+                if url.startswith((VIDEO, SHORT)):
+                    thread = video_thread(url)
+                    url = VIDEO + thread["bvid"]
+                else:
+                    thread = p.get("thread")
                 if not thread:
                     raise ValueError("请通过桌面客户端打开动态链接")
                 rows, info = collect_bili(url, thread, settings, fetch_replies, expand_pool)
@@ -172,10 +177,14 @@ class Service:
                 "ticket": ticket,
                 "count": len(rows),
                 "total": info.get("total"),
+                "thread": info.get("thread"),
                 "sample": info["sample"],
                 "examples": [r["text"][:180] for r in rows[:5]],
             }
-        name = p.get("name", "").strip() or info.get("thread", {}).get("title") or url[:60]
+        source = info.get("thread", {})
+        if source.get("bvid"):
+            url = VIDEO + source["bvid"]
+        name = p.get("name", "").strip() or source.get("title") or url[:60]
         workspace, result = self.library.write_task(
             name,
             "网页",
@@ -233,7 +242,7 @@ class Service:
                     db is not None and db.folder == self.library.root / entry["folder"]
                 )
             return {
-                "config": self.config,
+                "config": {**self.config, "version": __version__},
                 "data": db.snapshot() if db else None,
                 "library": entries,
             }

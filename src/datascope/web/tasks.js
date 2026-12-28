@@ -20,7 +20,7 @@ function logs() {
 function taskPage() {
     if (tab===5 && s.tasks[resultId]?.capture) return resultView(s.tasks[resultId])
     let list = s.tasks.filter(t => !tab || t.status === ['', '监控中', '已暂停', '已完成'][tab])
-    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult()+panel('任务工作区',taskFolders(),pill(taskLibrary.length+' 个工作区')) : '') + tabs(['当前工作区', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.capture?.thread?'B 站动态':t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
+    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult()+panel('任务工作区',taskFolders(),pill(taskLibrary.length+' 个工作区')) : '') + tabs(['当前工作区', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.capture?.thread?.bvid?'B 站视频':t.capture?.thread?'B 站动态':t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
 }
 
 let resultId = -1, resultFilter = '全部', resultPage = 0
@@ -42,7 +42,7 @@ function recentResult() {
     const c = task.capture
     return `<button class="result-link" onclick="showResults(${task.id})">
         ${tile('CloudDownload')}<span class="grow ellipsis"><b>最近采集　${esc(task.name)}</b>
-        <small>${esc(c.at.slice(0,16).replace('T',' '))}　·　采集 ${N(c.count)} 条　·　新增 ${N(c.added)} 条${c.thread?'　·　B 站热评样本':''}</small></span>
+        <small>${esc(c.at.slice(0,16).replace('T',' '))}　·　采集 ${N(c.count)} 条　·　新增 ${N(c.added)} 条${c.thread?.bvid?'　·　B 站视频评论':c.thread?'　·　B 站动态评论':''}</small></span>
         查看采集结果 ${I('ArrowRight')}</button>`
 }
 
@@ -90,7 +90,7 @@ function resultView(t) {
     return header('采集结果',controls) +
         `<section class="panel result-summary"><div class="flex">${tile(web?'MessagesSquare':'CloudDownload')}
         <div class="grow ellipsis"><h2 class="ellipsis">${esc(t.name)}</h2>
-        <small class="ellipsis" title="${esc(t.url)}">${esc(t.url)}</small></div>
+        <small class="ellipsis" title="${esc(t.url)}">${c.thread?.bvid?'B 站视频 · '+esc(c.thread.title)+'　·　':''}${esc(t.url)}</small></div>
         <span class="sub">上次成功　${date}</span></div>
         <div class="workspace-path"><span class="ellipsis" title="${esc(s.path)}">${esc(s.path)}</span>${B('打开文件夹','FolderOpen',`rpc('openFolder')`,'link')}</div>
         <div class="result-stats">${metrics}</div>
@@ -129,7 +129,7 @@ function ratioControls(sample,allowReplies) {
         <div class="tools"><label class="line"><input type="checkbox" id="widenRoots" ${sample.widen===false?'':'checked'} onchange="samplingChanged()">扩展一级评论</label>
         <label class="line"><input type="checkbox" id="sampleExpand" ${sample.expand===false?'':'checked'} onchange="samplingChanged()">展开公开回复</label></div>
         <div class="tools">${B('补充一级评论','Upload','chooseRoots()','link')}
-        <span class="sub grow ellipsis" id="rootFile" data-path="${esc(sample.supplement||'')}">${esc(sample.supplement||'同一动态的 CSV / JSON，须含评论编号')}</span>
+        <span class="sub grow ellipsis" id="rootFile" data-path="${esc(sample.supplement||'')}">${esc(sample.supplement||'同一评论区的 CSV / JSON，须含评论编号')}</span>
         ${ib('X','setRootsFile()','移除补充文件')}</div>
     </div>`:'')
 }
@@ -144,7 +144,7 @@ function setRootsFile(path='') {
     if(!el) return
     el.dataset.path=path
     el.title=path
-    el.textContent=path||'同一动态的 CSV / JSON，须含评论编号'
+    el.textContent=path||'同一评论区的 CSV / JSON，须含评论编号'
     samplingChanged()
 }
 async function chooseRoots() {

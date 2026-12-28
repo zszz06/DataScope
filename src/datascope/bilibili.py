@@ -1,5 +1,6 @@
-"""One public hot-comment page. No login, cookie import or verification handling."""
+"""Public video and post comments. No login, cookie import or verification handling."""
 
+import html as html_text
 import json
 import re
 import ssl
@@ -14,6 +15,95 @@ from bs4 import BeautifulSoup
 from .sources import MAX_BYTES, extract_json, normalize, read_payload
 
 API = "https://api.bilibili.com/x/v2/reply"
+VIDEO = "https://www.bilibili.com/video/"
+VIEW = "https://api.bilibili.com/x/web-interface/view"
+SHORT = "https://b23.tv/"
+BV = r"BV1[0-9A-Za-z]{9}"
+AV = r"av[1-9][0-9]{0,18}"
+AGENT = "DataScopeDesktop/0.6"
+
+
+def bili_url(value):
+    """Classify before any request. Preserve the case-sensitive BV payload."""
+    value = value.strip()
+    parts = urlsplit(value)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not parts.scheme and value[:2].lower() in ("bv", "av"):
+        code = value
+    elif host in {"www.bilibili.com", "m.bilibili.com", "bilibili.com", "b23.tv"}:
+        if (
+            parts.scheme not in {"http", "https"}
+            or parts.username is not None
+            or parts.port is not None
+        ):
+            raise ValueError("请填写标准 B 站视频或动态链接。")
+        if host == "b23.tv":
+            if not re.fullmatch(r"/[A-Za-z0-9]{1,32}/?", parts.path):
+                raise ValueError("请粘贴视频完整链接或 BV 号。")
+            return SHORT + parts.path.strip("/")
+        match = re.fullmatch(r"/video/([^/]+)/?", parts.path)
+        if not match:
+            return opus_url(value)
+        code = match[1]
+    else:
+        return opus_url(value)
+    if code[:2].lower() in ("bv", "av"):
+        code = ("BV" if code[:2].lower() == "bv" else "av") + code[2:]
+    if not re.fullmatch(f"{BV}|{AV}", code):
+        raise ValueError("视频编号无效，请检查 BV 号的大小写和长度，或粘贴完整视频链接。")
+    return VIDEO + code
+
+
+def resolve_short(url):
+    # Inspect only the first Location. Never visit an arbitrary redirection target.
+    if not url.startswith(SHORT) or bili_url(url) != url:
+        raise ValueError("短链接无效。")
+    try:
+        with httpx.stream(
+            "GET",
+            url,
+            timeout=10,
+            follow_redirects=False,
+            headers={"User-Agent": AGENT},
+            verify=ssl.create_default_context(),
+        ) as res:
+            if res.is_redirect:
+                target = bili_url(res.headers.get("location", ""))
+                if target and target.startswith(VIDEO):
+                    return target
+    except httpx.HTTPError as exc:
+        raise ValueError("无法读取分享链接，请粘贴 BV 号或完整视频链接。") from exc
+    raise ValueError("短链接没有直接指向 B 站视频，请粘贴完整视频链接或 BV 号。")
+
+
+def video_thread(url):
+    """Resolve a public video to its verified BV identifier and comment thread."""
+    if url.startswith(SHORT):
+        url = resolve_short(url)
+    if not url.startswith(VIDEO) or bili_url(url) != url:
+        raise ValueError("视频地址无效。")
+    code = url.removeprefix(VIDEO)
+    params = {"bvid": code} if code.startswith("BV") else {"aid": code[2:]}
+    payload = _request(url, VIEW, params)
+    if not isinstance(payload, dict) or payload.get("code") != 0:
+        raise ValueError("视频不可用或平台未提供视频信息，请检查 BV 号或稍后再试。")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("未获取到视频信息。")
+    bvid, aid = str(data.get("bvid")), str(data.get("aid"))
+    if (
+        not re.fullmatch(BV, bvid)
+        or not re.fullmatch(AV, "av" + aid)
+        or code not in (bvid, "av" + aid)
+    ):
+        raise ValueError("视频编号与平台返回结果不匹配，已停止采集。")
+    title = data.get("title")
+    return {
+        "type": 1,
+        "oid": aid,
+        "bvid": bvid,
+        "title": (title.strip()[:60] if isinstance(title, str) else "") or bvid,
+    }
 
 
 def opus_url(url):
@@ -31,9 +121,7 @@ def opus_url(url):
     }
     match = host in routes and re.fullmatch(routes[host], parts.path)
     if not match:
-        raise ValueError(
-            "目前支持 B 站 /opus/ 动态和 t.bilibili.com 动态。视频或短链接请改用评论文件导入。"
-        )
+        raise ValueError("请使用 B 站视频链接、BV 号、/opus/ 动态或 t.bilibili.com 动态链接。")
     return "https://www.bilibili.com/opus/" + match[1]
 
 
@@ -83,6 +171,7 @@ def parse_replies(payload, thread):
         message = (item.get("content") or {}).get("message")
         if not key.isdecimal() or not isinstance(message, str):
             continue
+        message = html_text.unescape(message)
         body = re.sub(r"(?:回复\s*)?@[^\s:：]+\s*[:：]?", " ", message).strip()
         if body:
             rows[key] = {
@@ -99,8 +188,8 @@ def parse_replies(payload, thread):
 
 
 def _request(url, endpoint, params):
-    if opus_url(url) != url:
-        raise ValueError("动态地址无效")
+    if bili_url(url) != url or url.startswith(SHORT):
+        raise ValueError("B 站来源地址无效")
     try:
         with httpx.stream(
             "GET",
@@ -109,7 +198,7 @@ def _request(url, endpoint, params):
             timeout=15,
             follow_redirects=False,
             verify=ssl.create_default_context(),
-            headers={"User-Agent": "DataScopeDesktop/0.4", "Referer": url},
+            headers={"User-Agent": AGENT, "Referer": url},
         ) as response:
             response.raise_for_status()
             raw = bytearray()
@@ -119,7 +208,7 @@ def _request(url, endpoint, params):
                     raise ValueError("评论页超过 8 MiB")
         payload = json.loads(raw)
     except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ValueError("无法读取 B 站公开评论，请检查网络或稍后再试。") from exc
+        raise ValueError("无法读取 B 站公开数据，请检查网络或稍后再试。") from exc
     return payload
 
 
@@ -207,7 +296,7 @@ def supplement_roots(rows, path, thread):
     """Use only root comments from an export explicitly selected for this source."""
     file = Path(path)
     if file.suffix.lower() not in (".csv", ".json") or not file.is_file():
-        raise ValueError("请重新选择同一动态的 CSV 或 JSON 文件。")
+        raise ValueError("请重新选择同一评论区的 CSV 或 JSON 文件。")
     if file.stat().st_size > MAX_BYTES:
         raise ValueError("一级评论文件超过 8 MiB")
     items = read_payload(file.read_bytes(), file.suffix[1:].lower())
@@ -232,6 +321,10 @@ def supplement_roots(rows, path, thread):
 
 
 def collect_bili(url, thread, settings, fetch, expand_replies):
+    if url.startswith(VIDEO) and (
+        thread.get("type") != 1 or thread.get("bvid") != url.removeprefix(VIDEO)
+    ):
+        raise ValueError("视频与评论区信息不匹配，请重新创建任务。")
     rows, total = fetch(url, thread)
     info = {"thread": thread, "total": total}
     if settings.get("widen"):
