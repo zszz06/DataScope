@@ -5,12 +5,13 @@ import re
 import ssl
 import time
 from collections import deque
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
 
-from .sources import MAX_BYTES, extract_json
+from .sources import MAX_BYTES, extract_json, normalize, read_payload
 
 API = "https://api.bilibili.com/x/v2/reply"
 
@@ -89,7 +90,7 @@ def parse_replies(payload, thread):
                 "text": body,
                 "time": item.get("ctime"),
                 "like": item.get("like"),
-                "parent": str(item.get("parent") or "0"),
+                "parent": str(item.get("parent") or item.get("root") or "0"),
             }
     if not rows:
         raise ValueError("没有可保存的评论正文")
@@ -108,7 +109,7 @@ def _request(url, endpoint, params):
             timeout=15,
             follow_redirects=False,
             verify=ssl.create_default_context(),
-            headers={"User-Agent": "DataScopeDesktop/0.3", "Referer": url},
+            headers={"User-Agent": "DataScopeDesktop/0.4", "Referer": url},
         ) as response:
             response.raise_for_status()
             raw = bytearray()
@@ -160,3 +161,83 @@ def expand_pool(url, thread, rows):
         if pn * page.get("size", 20) < page.get("count", 0) and (pn == 1 or len(seen) > before):
             queue.append((root, pn + 1))
     return list(seen.values()), {"pages": pages, "limited": bool(queue), "roots": len(roots)}
+
+
+def widen_roots(url, thread, rows):
+    """Continue the hot list and try the public chronological and alternate rankings."""
+    known = {str(r["id"]): r for r in rows}
+    queue = deque([(0, 1), (2, 2), (1, 1)])
+    pages = 0
+    started = time.monotonic()
+    roots = sum(r["parent"] == "0" for r in rows)
+    while queue and pages < 9 and time.monotonic() - started < 22:
+        order, pn = queue.popleft()
+        time.sleep(0.6)
+        payload = _request(
+            url,
+            API,
+            {"type": thread["type"], "oid": thread["oid"], "pn": pn, "ps": 20, "sort": order},
+        )
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            raise ValueError("平台停止提供更多一级评论。请关闭扩展一级评论后重试。")
+        data = payload.get("data") or {}
+        pages += 1
+        if not data.get("replies"):
+            continue
+        page = data.get("page") or {}
+        if page.get("num", pn) != pn:
+            continue
+        more, _ = parse_replies(payload, thread)
+        added = 0
+        for r in more:
+            if r["id"] not in known:
+                known[r["id"]] = r
+                added += int(r["parent"] == "0")
+        if (added or pn == 1) and pn * page.get("size", 20) < page.get("count", 0):
+            queue.append((order, pn + 1))
+    return list(known.values()), {
+        "pages": pages + 1,
+        "limited": bool(queue),
+        "initial": roots,
+        "online": sum(r["parent"] == "0" for r in known.values()),
+    }
+
+
+def supplement_roots(rows, path, thread):
+    """Use only root comments from an export explicitly selected for this source."""
+    file = Path(path)
+    if file.suffix.lower() not in (".csv", ".json") or not file.is_file():
+        raise ValueError("请重新选择同一动态的 CSV 或 JSON 文件。")
+    if file.stat().st_size > MAX_BYTES:
+        raise ValueError("一级评论文件超过 8 MiB")
+    items = read_payload(file.read_bytes(), file.suffix[1:].lower())
+    existing = {str(r["id"]) for r in rows}
+    extra = []
+    for item in items:
+        if item.get("oid") is not None and str(item["oid"]) != thread["oid"]:
+            raise ValueError("补充文件的评论区编号不匹配，未导入。")
+        r = normalize(item)
+        if not r or r["parent"] != "0" or str(item.get("root") or "0") != "0":
+            continue
+        key = str(r["key"] or "")
+        if not key:
+            raise ValueError("补充一级评论必须包含评论编号，避免重复加权。")
+        if key in existing:
+            continue
+        existing.add(key)
+        extra.append(
+            {"id": key, "parent": "0", "time": r["at"], "text": r["text"], "like": r["like"]}
+        )
+    return [*rows, *extra], len(extra)
+
+
+def collect_bili(url, thread, settings, fetch, expand_replies):
+    rows, total = fetch(url, thread)
+    info = {"thread": thread, "total": total}
+    if settings.get("widen"):
+        rows, info["rootScan"] = widen_roots(url, thread, rows)
+    if settings.get("expand") and settings.get("rootPct") != 100:
+        rows, info["expansion"] = expand_replies(url, thread, rows)
+    if settings.get("supplement"):
+        rows, info["localRoots"] = supplement_roots(rows, settings["supplement"], thread)
+    return rows, info

@@ -1468,3 +1468,30 @@ body.mini {
 #taskForm:not([data-bili="true"]) .expand-option,
 #taskForm:not([data-mode="2"]) .expand-option { display:none }
 .sample-controls .expand-option { grid-column:1/-1; margin-top:6px }
+
+.layer-settings,.root-options { grid-column:1/-1; display:grid; gap:8px; margin-top:6px }
+.layer-settings { background:var(--soft); padding:12px; border-radius:8px }
+.layer-inputs { display:grid; gap:10px }
+.layer-inputs input[type=range] { flex:1; padding:0; accent-color:var(--accent) }
+.layer-inputs .tools label { width:98px }
+.layer-inputs .line select { flex:1 }
+#ratioText,.quota-line { color:var(--accent); font-size:13px }
+.layer-settings:has(#stratify:not(:checked)) .layer-inputs,
+#taskForm[data-mode="2"]:not([data-bili="true"]) .layer-settings,
+#taskForm:not([data-mode="2"]) .root-options,
+#taskForm:not([data-bili="true"]) .root-options { display:none }
+.form .root-options .tools { gap:12px }
+.sample-controls .root-options .line { display:flex }
+.workspace-dest { display:grid; gap:5px; min-width:0; background:var(--soft); border-radius:7px; padding:10px }
+.workspace-path { display:flex; align-items:center; gap:10px; color:var(--dim); font-size:12px }
+.workspace-path .ellipsis { min-width:0 }
+.result-summary .result-stats { margin-top:10px }
+.folder-list { max-height:270px; overflow:auto }
+.folder-row { text-align:left; justify-content:start; border:0; width:100%; gap:12px; padding:10px }
+.folder-row.current { background:var(--sel) }
+.folder-row b { color:var(--ink) }
+.folder-row .grow { overflow:hidden }
+.folder-row small { text-overflow:ellipsis; overflow:hidden }
+#taskForm { grid-template-columns:minmax(0,1fr) }
+.sample-controls { min-width:0; grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+.root-options { min-width:0 }

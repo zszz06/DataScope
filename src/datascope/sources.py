@@ -30,7 +30,7 @@ def timestamp(value):
     return dt.astimezone(CST).isoformat(timespec="seconds")
 
 
-def extract_json(obj):
+def extract_json(obj, parent=None):
     if isinstance(obj, dict):
         obj = obj.get("data", obj)
         if isinstance(obj, dict):
@@ -40,9 +40,21 @@ def extract_json(obj):
     for item in obj:
         if not isinstance(item, dict):
             raise ValueError("评论应为 JSON 对象")
+        if parent and not any(
+            str(item.get(k) or "0") != "0" for k in ("parent", "父评论", "parent_id", "root")
+        ):
+            item = dict(item, parent=parent)
         yield item
         if item.get("replies"):
-            yield from extract_json(item["replies"])
+            ident = next(
+                (
+                    item.get(k)
+                    for k in ("rpid_str", "rpid", "id", "评论编号", "comment_id")
+                    if item.get(k)
+                ),
+                None,
+            )
+            yield from extract_json(item["replies"], ident or parent or "nested")
 
 
 def read_payload(raw, kind, selector=""):
@@ -93,7 +105,14 @@ def normalize(item):
         like=likes,
         topic=str(field("主题", "topic") or "")[:40],
         emotion=field("情感", "sentiment"),
-        parent=str(field("父评论", "parent", "parent_id") or "0"),
+        parent=next(
+            (
+                str(item[k])
+                for k in ("父评论", "parent", "parent_id", "root")
+                if str(item.get(k) or "0") != "0"
+            ),
+            "0",
+        ),
     )
 
 

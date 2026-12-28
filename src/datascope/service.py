@@ -9,8 +9,9 @@ from pathlib import Path
 
 import httpx
 
-from .bilibili import expand_pool, fetch_replies, opus_url
-from .sampling import options, sample
+from .bilibili import collect_bili, expand_pool, fetch_replies, opus_url
+from .library import TaskLibrary
+from .sampling import options, sample, strata
 from .sources import CST, fetch, now
 from .store import Store
 
@@ -92,6 +93,12 @@ class Service:
         self.preview = None
         self.store = None
         path = Path(self.config["workspace"])
+        default_root = (
+            path.parent
+            if self.base.name == ".client" and self.base.parent == path
+            else self.base / "任务工作区"
+        )
+        self.config.setdefault("taskRoot", str(default_root.resolve()))
         if not self.cfg_path.exists() or (path / "data.sqlite3").is_file():
             self.store = Store(path)
 
@@ -100,13 +107,35 @@ class Service:
         tmp.write_text(json.dumps(self.config, ensure_ascii=False), encoding="utf8")
         tmp.replace(self.cfg_path)
 
+    @property
+    def library(self):
+        return TaskLibrary(self.config["taskRoot"])
+
+    def activate(self, store):
+        self.store = store
+        self.preview = None
+        self.config["workspace"] = str(store.folder)
+        self.preferences()
+
     def collect(self, p):
         canonical = opus_url(p["url"])
         url = canonical or p["url"]
         selector = "" if canonical else p["selector"].strip()
-        limit, mode = options(p.get("sampling") or {})
-        expand = bool(canonical) and (p.get("sampling") or {}).get("expand") is True
-        key = (self.store.path, url, selector, limit, mode, expand)
+        settings = p.get("sampling") or {}
+        limit, mode = options(settings)
+        pct, fill = strata(settings)
+        key = (
+            self.store.path,
+            url,
+            selector,
+            limit,
+            mode,
+            pct,
+            fill,
+            settings.get("expand"),
+            settings.get("widen"),
+            settings.get("supplement"),
+        )
         if p.get("ticket"):
             cached = self.preview
             if (
@@ -123,16 +152,16 @@ class Service:
                 thread = p.get("thread")
                 if not thread:
                     raise ValueError("请通过桌面客户端打开动态链接")
-                rows, total = fetch_replies(url, thread)
-                info = {"thread": thread, "total": total}
-                if expand:
-                    rows, info["expansion"] = expand_pool(url, thread, rows)
+                rows, info = collect_bili(url, thread, settings, fetch_replies, expand_pool)
             else:
                 rows = fetch(url, selector)
                 info = {}
             info["at"] = now()
-            rows, details = sample(rows, limit, mode)
-            details["sample"]["expand"] = expand
+            rows, details = sample(rows, limit, mode, root_pct=pct, fill=fill)
+            if canonical:
+                details["sample"].update(
+                    {k: settings.get(k) for k in ("expand", "widen", "supplement")}
+                )
             info.update(details)
         if p.get("preview"):
             ticket = uuid.uuid4().hex
@@ -145,10 +174,18 @@ class Service:
                 "examples": [r["text"][:180] for r in rows[:5]],
             }
         name = p.get("name", "").strip() or info.get("thread", {}).get("title") or url[:60]
-        result = self.store.ingest(
-            rows, name, url, "网页", selector, 0 if canonical else p["freq"], capture=info
+        workspace, result = self.library.write_task(
+            name,
+            "网页",
+            url,
+            selector,
+            lambda db: db.ingest(
+                rows, name, url, "网页", selector, 0 if canonical else p["freq"], capture=info
+            ),
+            force_new=p.get("forceNew", False),
+            active=self.store.folder,
         )
-        self.preview = None
+        self.activate(workspace)
         return result
 
     def call(self, op, p):
@@ -157,8 +194,20 @@ class Service:
             self.config.update({k: p[k] for k in ["theme", "tray", "ai"] if k in p})
             self.preferences()
             return True
+        if op == "switchTask":
+            workspace = Store(self.library.resolve(p["folder"]))
+            workspace.snapshot()
+            self.activate(workspace)
+            return True
         if op == "workspace":
             path = Path(p["path"])
+            if p["mode"] == "root":
+                if not path.is_dir():
+                    raise ValueError("请选择已有文件夹作为任务总目录。")
+                self.config["taskRoot"] = str(path.resolve())
+                self.preview = None
+                self.preferences()
+                return True
             if p["mode"] == "backup":
                 return db.backup(path / ("backup-" + datetime.now().strftime("%Y%m%d-%H%M%S")))
             if p["mode"] == "move":
@@ -175,20 +224,42 @@ class Service:
             self.preferences()
             return True
         if op == "get":
-            return {"config": self.config, "data": db.snapshot() if db else None}
+            entries = self.library.list()
+            for entry in entries:
+                entry["active"] = (
+                    db is not None and db.folder == self.library.root / entry["folder"]
+                )
+            return {
+                "config": self.config,
+                "data": db.snapshot() if db else None,
+                "library": entries,
+            }
         if not db:
             raise ValueError("工作区不可用，请重新选择")
         if op == "demo":
+            if db.folder.parent == self.library.root:
+                db = Store(self.base / "示例工作区")
+                self.activate(db)
             example(db)
             return True
         if op == "import":
-            return db.load_file(
-                p["path"],
-                p.get("name", ""),
-                p.get("url", ""),
-                p.get("selector", ""),
-                p.get("sampling"),
+            path = Path(p["path"])
+            name = p.get("name") or path.stem
+            url = p.get("url", "")
+            selector = p.get("selector", "")
+            sampling = p.get("sampling")
+            kind = "抽样导入" if sampling is not None else ("B 站评论" if url else "文件导入")
+            workspace, result = self.library.write_task(
+                name,
+                kind,
+                url or str(path.resolve()),
+                selector,
+                lambda dest: dest.load_file(path, name, url, selector, sampling),
+                force_new=p.get("forceNew", False),
+                active=self.store.folder,
             )
+            self.activate(workspace)
+            return result
         if op == "web":
             return self.collect(p)
         if op == "mutate":

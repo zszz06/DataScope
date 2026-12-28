@@ -20,7 +20,7 @@ function logs() {
 function taskPage() {
     if (tab===5 && s.tasks[resultId]?.capture) return resultView(s.tasks[resultId])
     let list = s.tasks.filter(t => !tab || t.status === ['', '监控中', '已暂停', '已完成'][tab])
-    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult() : '') + tabs(['全部任务', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.capture?.thread?'B 站动态':t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
+    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult()+panel('任务工作区',taskFolders(),pill(taskLibrary.length+' 个目录')) : '') + tabs(['当前工作区', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.capture?.thread?'B 站动态':t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
 }
 
 let resultId = -1, resultFilter = '全部', resultPage = 0
@@ -62,12 +62,13 @@ function resultView(t) {
     const c = t.capture, a = resultRows(t), web = !!c.thread
     const date = esc(c.at.slice(0,19).replace('T',' '))
     const stat = (label,value,help) => `<div><span>${label}</span><strong>${value}</strong><small>${help}</small></div>`
-    const controls = B('全部任务','PanelLeft','go(1)') +
+    const controls = B('任务列表','PanelLeft','go(1)') +
         (t.type==='网页' ? B('再次采集','RefreshCw',`runTask(${t.id},true)`,'','id="runAgain"') : '') +
         (a.length ? B('分析本次样本','ChartColumnBig',`analyzeResult(${t.id})`,'primary') : '')
-    const notice = web ? (c.expansion ?
-        `热评首页 · 读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。仅在可见候选中抽样，不能代表全部评论。` :
-        '仅含公开热评首页及随附回复，未展开全部楼中楼。样本不能代表完整评论区。') : t.type==='网页' ? '仅从本次网页匹配到的非空正文中取样。' : '本批样本来自导入文件。'
+    const notice = web ? ((c.rootScan?`一级评论已查 ${c.rootScan.pages} 页，可见 ${c.rootScan.online} 条。 `:'')+
+        (c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
+        `读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。仅在可见候选中抽样，不能代表全部评论。` :
+        '未额外展开楼中楼，仅代表可见候选。')) : t.type==='网页' ? '仅从本次网页匹配到的非空正文中取样。' : '本批样本来自导入文件。'
     const metrics = stat('实际采集',N(c.count),`新增 ${N(c.added)} · 更新 ${N(c.updated)}`) +
         (web ? stat('一级评论',N(c.count-c.replies),'本批选中') + stat('楼中楼',N(c.replies),c.expansion?'抽中回复':'随附回复') +
             stat('平台显示总数',c.total==null?'—':N(c.total),'采集时接口返回') :
@@ -91,6 +92,7 @@ function resultView(t) {
         <div class="grow ellipsis"><h2 class="ellipsis">${esc(t.name)}</h2>
         <small class="ellipsis" title="${esc(t.url)}">${esc(t.url)}</small></div>
         <span class="sub">上次成功　${date}</span></div>
+        <div class="workspace-path"><span class="ellipsis" title="${esc(s.path)}">${esc(s.path)}</span>${B('打开文件夹','FolderOpen',`rpc('openFolder')`,'link')}</div>
         <div class="result-stats">${metrics}</div>
         <div class="sample-summary">${samplingSummary(c.sample,c.count)}
             ${t.type==='网页'?B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link'):''}</div>
@@ -105,29 +107,104 @@ function sampleControls(sample = {}, allowReplies = true) {
         <label>采集数量（去重后）<input type="number" min="1" max="20000" step="1" id="sampleSize"
             value="${sample.limit??''}" placeholder="留空取全部" oninput="samplingChanged()"></label>
         <label>采样方式${select('sampleMode',[['random','随机抽样'],['order','按来源顺序']],sample.mode||'random','samplingChanged()','采样方式')}</label>
-        ${allowReplies?`<label class="line expand-option"><input type="checkbox" id="sampleExpand" ${sample.expand===false?'':'checked'} onchange="samplingChanged()">展开公开回复（最多 12 页）</label>`:''}
+        ${ratioControls(sample,allowReplies)}
         <small>先合并高度相似的评论，每组只占一个名额。重复表达会适度增加风向权重。</small>
     </div>`
 }
 
+function ratioControls(sample,allowReplies) {
+    const pct = sample.rootPct??50
+    return `<div class="layer-settings">
+        <div class="between"><label class="line"><input id="stratify" type="checkbox" ${allowReplies&&sample.rootPct!==null?'checked':''} onchange="ratioChanged()">按评论层级分配</label>
+        <b id="ratioText"></b></div>
+        <div class="layer-inputs">
+            <div class="tools">
+                <label>一级评论 %<input id="rootPct" type="number" min="0" max="100" step="1" value="${pct}" oninput="ratioChanged()"></label>
+                <input aria-label="一级评论百分比" type="range" min="0" max="100" id="share" value="${pct}" oninput="$('rootPct').value=this.value;ratioChanged()">
+                <label>楼中楼 %<input id="replyPct" type="number" min="0" max="100" step="1" value="${100-pct}" oninput="ratioChanged(true)"></label>
+            </div>
+            <label class="line">候选不足时 ${select('fillQuota',[[0,'保持比例，减少总数'],[1,'用另一类补足数量']],sample.fill?1:0,'samplingChanged()','候选不足时')}</label>
+        </div>
+    </div>` + (allowReplies?`<div class="root-options">
+        <div class="tools"><label class="line"><input type="checkbox" id="widenRoots" ${sample.widen===false?'':'checked'} onchange="samplingChanged()">扩展一级评论</label>
+        <label class="line"><input type="checkbox" id="sampleExpand" ${sample.expand===false?'':'checked'} onchange="samplingChanged()">展开公开回复</label></div>
+        <div class="tools">${B('补充一级评论','Upload','chooseRoots()','link')}
+        <span class="sub grow ellipsis" id="rootFile" data-path="${esc(sample.supplement||'')}">${esc(sample.supplement||'同一动态的 CSV / JSON，须含评论编号')}</span>
+        ${ib('X','setRootsFile()','移除补充文件')}</div>
+    </div>`:'')
+}
+
+function isBiliSource() {
+    const form=$('taskForm')
+    return form ? form.dataset.mode==='2' && form.dataset.bili==='true' : !!$('sampleExpand')
+}
+
+function setRootsFile(path='') {
+    const el=$('rootFile')
+    if(!el) return
+    el.dataset.path=path
+    el.title=path
+    el.textContent=path||'同一动态的 CSV / JSON，须含评论编号'
+    samplingChanged()
+}
+async function chooseRoots() {
+    const path=await rpc('chooseRoots')
+    if(path) setRootsFile(path)
+}
+function ratioChanged(fromReply=false) {
+    if(fromReply && $('replyPct').value!=='') $('rootPct').value=100-Number($('replyPct').value)
+    const pct=Number($('rootPct').value)
+    if(!fromReply) $('replyPct').value=100-pct
+    $('share').value=pct
+    samplingChanged()
+}
+
+function ratioHint() {
+    const n=Number($('sampleSize').value), pct=Number($('rootPct').value)
+    const roots=Math.round(n*pct/100)
+    if ($('sampleExpand')) {
+        $('sampleExpand').disabled=$('stratify').checked && pct===100
+        $('widenRoots').disabled=$('stratify').checked && pct===0
+    }
+    $('ratioText').textContent=$('stratify').checked && pct>=0 && pct<=100 ?
+        (n>0 && Number.isInteger(n)?`目标 一级 ${roots} · 楼中楼 ${n-roots}`:`一级 ${pct}% · 楼中楼 ${100-pct}%`):'混合抽样'
+}
+
 function samplingChanged() {
+    ratioHint()
     if ($('taskForm')) resetWebPreview()
 }
 
 function samplingParams() {
     const input = $('sampleSize')
     if (!input.checkValidity()) throw Error('采集数量请输入 1 到 20,000 的整数，或留空。')
-    return {limit:input.value===''?null:Number(input.value),mode:$('sampleMode').value,expand:!!$('sampleExpand')?.checked && (!$('taskForm') || ($('taskForm').dataset.bili==='true' && $('mode').value==='2'))}
+    const form=$('taskForm'), bili=isBiliSource()
+    const split=(bili || (form && form.dataset.mode!=='2')) && $('stratify').checked
+    const pct=split?Number($('rootPct').value):null
+    if(split && ['rootPct','replyPct'].some(k=>!$(k).checkValidity() || $(k).value==='')) throw Error('占比请填写 0 至 100 的整数。')
+    return {limit:input.value===''?null:Number(input.value),mode:$('sampleMode').value,
+        rootPct:pct,fill:split && $('fillQuota').value==='1',
+        widen:bili && pct!==0 && $('widenRoots').checked,
+        expand:bili && pct!==100 && $('sampleExpand').checked,
+        supplement:bili && pct!==0 ? $('rootFile').dataset.path : ''}
 }
 
+function quotaSummary(sample) {
+    if(sample.rootPct==null) return ''
+    const x=sample
+    const changed=x.selectedRoots!==x.targetRoots||x.selectedReplies!==x.targetReplies
+    return `<div class="quota-line">一级 ${x.rootPct}% · 楼中楼 ${100-x.rootPct}%　可选 ${x.availableRoots} / ${x.availableReplies}　目标 ${x.targetRoots} / ${x.targetReplies}　<b>实际 ${x.selectedRoots} / ${x.selectedReplies}</b></div>
+    ${changed?`<small>部分层级候选不足。${x.fill&&x.rootPct>0&&x.rootPct<100?'已允许另一类补足，实际比例可能变化。':'已按可用数量缩减样本，配额按整数取整。'}</small>`:''}`
+}
 function samplingSummary(sample, count) {
     if (!sample) return ''
     const {raw, unique, limit, mode, merged} = sample
-    const title = limit==null ? '全部取样' : (mode==='random'?'随机抽样':'按来源顺序')+' · 目标 '+N(limit)+' 条'
+    const title = limit==null ? (sample.rootPct==null?'全部取样':'按比例尽量多取') : (mode==='random'?'随机抽样':'按来源顺序')+' · 目标 '+N(limit)+' 条'
     return `<div class="sampling-info">
         <b>${title}</b>　候选 ${N(raw)} 条 → 去重后 ${N(unique)} 组 → 选中 ${N(count)} 组
         ${merged ? '　·　选中组另含 '+N(merged)+' 条相似原评' : ''}
-        ${limit>count?`<div class="warn">可用样本不足，距目标还差 ${N(limit-count)} 条。仅保存实际选中的评论。</div>`:''}
+        ${quotaSummary(sample)}
+        ${sample.rootPct==null&&limit>count?`<div class="warn">可用样本不足，距目标还差 ${N(limit-count)} 条。仅保存实际选中的评论。</div>`:''}
     </div>`
 }
 
@@ -137,6 +214,7 @@ function adjustSample(id) {
         ${sampleControls(task.capture.sample,!!task.capture.thread)}
         <p class="sub">重新读取当前来源并抽样，历史记录仍保留在任务全部数据中。随机抽样只覆盖本次来源实际返回的评论。</p>
         <div class="warn"></div></div>${actions('重新采集',`resample(${id})`)}`)
+    ratioHint()
 }
 
 function resample(id) {

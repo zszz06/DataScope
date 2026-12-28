@@ -11,7 +11,7 @@ from datascope.service import Service
 
 # isort: split
 from PySide6.QtCore import Property, QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -64,9 +64,34 @@ class Bridge(QObject):
 
                 OpusReader(self, url, resolved)
                 return
+        if op == "openFolder":
+            target = (
+                self.service.library.root
+                if p.get("root")
+                else Path(self.service.config["workspace"])
+            )
+            try:
+                if p.get("root"):
+                    target.mkdir(exist_ok=True, parents=True)
+                if not target.is_dir() or not QDesktopServices.openUrl(
+                    QUrl.fromLocalFile(str(target))
+                ):
+                    raise OSError()
+                self.answer.emit(num, '{"result":true}')
+            except OSError:
+                self.answer.emit(num, '{"error":"无法打开该目录"}')
+            return
+        if op == "chooseRoots":
+            path = QFileDialog.getOpenFileName(
+                self.window, "选择同一动态的一级评论文件", "", "评论文件 (*.json *.csv)"
+            )[0]
+            self.answer.emit(num, json.dumps({"result": path}))
+            return
         if op in {"workspace", "import", "export"}:
             if op == "workspace":
-                path = QFileDialog.getExistingDirectory(self.window, "选择本地工作区目录")
+                path = QFileDialog.getExistingDirectory(
+                    self.window, "选择任务总目录" if p["mode"] == "root" else "选择本地工作区目录"
+                )
             elif op == "import":
                 path = QFileDialog.getOpenFileName(
                     self.window, "导入评论", "", "评论文件 (*.json *.csv *.html)"

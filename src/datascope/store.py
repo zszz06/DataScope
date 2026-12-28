@@ -10,8 +10,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .analysis import LABELS, analyze, sentiment, terms
-from .bilibili import expand_pool, fetch_replies
-from .sampling import options, sample, weight
+from .bilibili import collect_bili, expand_pool, fetch_replies
+from .sampling import options, sample, strata, weight
 from .sources import CST, fetch, normalize, now, read_payload
 
 SCHEMA = """
@@ -188,7 +188,8 @@ class Store:
         items = read_payload(p.read_bytes(), ext, selector)
         capture = None
         if sampling is not None:
-            items, capture = sample(items, *options(sampling))
+            pct, fill = strata(sampling)
+            items, capture = sample(items, *options(sampling), root_pct=pct, fill=fill)
             kind = "抽样导入"
         return self.ingest(
             items, name or p.stem, url or str(p.resolve()), kind, selector, capture=capture
@@ -224,17 +225,17 @@ class Store:
             thread = old.get("thread")
             settings = old.get("sample", {}) if sampling is None else sampling
             limit, mode = options(settings)
-            expand = bool(thread) and settings.get("expand") is True
+            pct, fill = strata(settings)
             if thread:
-                data, total = fetch_replies(task["url"], thread)
-                info = {"thread": thread, "total": total}
-                if expand:
-                    data, info["expansion"] = expand_pool(task["url"], thread, data)
+                data, info = collect_bili(task["url"], thread, settings, fetch_replies, expand_pool)
             else:
                 data = fetch(task["url"], task["selector"])
                 info = {}
-            data, details = sample(data, limit, mode)
-            details["sample"]["expand"] = expand
+            data, details = sample(data, limit, mode, root_pct=pct, fill=fill)
+            if thread:
+                details["sample"].update(
+                    {k: settings.get(k) for k in ("expand", "widen", "supplement")}
+                )
             info.update(details)
             return self.ingest(
                 data,

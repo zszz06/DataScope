@@ -75,7 +75,77 @@ class Groups:
         self.members[group].append(row)
 
 
-def sample(items, limit=None, mode="random", *, rng=None):
+def strata(settings):
+    pct = settings.get("rootPct")
+    if pct is not None and (type(pct) is not int or not 0 <= pct <= 100):
+        raise ValueError("一级评论占比须为 0 至 100 的整数。")
+    fill = settings.get("fill", False)
+    if not isinstance(fill, bool):
+        raise ValueError("请确认配额不足时的处理方式。")
+    return pct, fill
+
+
+def allocation(n, pct, roots, replies, fill=False):
+    """Round once, then shrink proportionally or explicitly allow a transfer."""
+    target = (n * pct + 50) // 100
+    a, b = min(target, roots), min(n - target, replies)
+    if pct in (0, 100) or a + b == n:
+        return a, b
+    if fill:
+        a = min(roots, n - b)
+        return a, min(replies, n - a)
+    if not roots or not replies:
+        return 0, 0
+    divisor = math.gcd(pct, 100)
+    left, right = pct // divisor, (100 - pct) // divisor
+    scale = min(roots // left, replies // right, n // (left + right))
+    if scale:
+        return scale * left, scale * right
+    # A whole ratio unit will not fit. Use the nearest feasible integer split.
+    for k in range(min(n, roots + replies), 1, -1):
+        x = (k * pct + 50) // 100
+        if 0 < x < k and x <= roots and k - x <= replies:
+            return x, k - x
+    return 0, 0
+
+
+def draw(pool, limit, mode, rng, root_pct, fill):
+    def pick(seq, n):
+        return rng.sample(seq, n) if mode == "random" and n < len(seq) else seq[:n]
+
+    if root_pct is None:
+        return pick(pool, min(limit or len(pool), len(pool))), {}
+    strata({"rootPct": root_pct, "fill": fill})
+    roots = []
+    replies = []
+    for group in pool:
+        main = [r for r in group if r["parent"] == "0"]
+        sub = [r for r in group if r["parent"] != "0"]
+        # A cross-level duplicate occupies one slot. Prefer the primary post.
+        if main and (root_pct != 0 or not sub):
+            roots.append(main if root_pct == 100 else group)
+        elif sub:
+            replies.append(sub)
+    goal = limit or len(pool)
+    n, m = allocation(goal, root_pct, len(roots), len(replies), fill)
+    if not n + m:
+        raise ValueError(
+            f"无法按比例抽样。可用一级 {len(roots)} 条、楼中楼 {len(replies)} 条，请调整比例或补充来源。"
+        )
+    target = (goal * root_pct + 50) // 100
+    return pick(roots, n) + pick(replies, m), {
+        "rootPct": root_pct,
+        "fill": fill,
+        "availableRoots": len(roots),
+        "availableReplies": len(replies),
+        "targetRoots": target,
+        "targetReplies": goal - target,
+        "selectedRoots": n,
+        "selectedReplies": m,
+    }
+
+
+def sample(items, limit=None, mode="random", *, rng=None, root_pct=None, fill=False):
     options({"limit": limit, "mode": mode})
     groups = Groups()
     by_id = {}
@@ -98,12 +168,7 @@ def sample(items, limit=None, mode="random", *, rng=None):
     if not valid:
         raise ValueError("未匹配到正文，请检查选择器或数据来源。")
     pool = groups.members
-    count = min(limit or len(pool), len(pool))
-    selected = (
-        (rng or random).sample(pool, count)
-        if mode == "random" and count < len(pool)
-        else pool[:count]
-    )
+    selected, split = draw(pool, limit, mode, rng or random, root_pct, fill)
     rows = []
     extras = []
     for group in selected:
@@ -134,6 +199,7 @@ def sample(items, limit=None, mode="random", *, rng=None):
             ]
         )
     info = {
+        **split,
         "limit": limit,
         "mode": mode,
         "raw": valid,

@@ -28,9 +28,12 @@ window.addEventListener('unhandledrejection', e => {
 })
 async function sync() {
     let state = await rpc('get')
+    if (s && state.data && s.path!==state.data.path) resetWorkspaceView()
     config = state.config
+    taskLibrary=state.library||[]
     if (!state.data) {
-        $('main').innerHTML = `<div class="panel blank"><h2>原工作区无法访问</h2><p>${esc(config.workspace)}</p>${spaceButtons()}</div>`;
+        s=null
+        $('main').innerHTML = `<div class="panel blank"><h2>原工作区无法访问</h2><p>${esc(config.workspace)}</p>${spaceButtons()}</div>${taskFolders()}`;
         return
     }
     s = state.data;
@@ -140,6 +143,8 @@ function newTask(k = 2) {
     modal('新建采集任务', `<div class="form" id="taskForm" data-mode="${k}">
         <label>数据来源${select('mode',[[2,'网页链接（B 站动态 / 静态网页）'],[0,'B 站评论文件'],[1,'通用评论文件']],k,'changeTaskMode()', '数据来源')}</label>
         <label>任务名称<input id="tname" maxlength="60" placeholder="可留空，默认使用文件名或网页域名"></label>
+        <div class="workspace-dest"><small>保存到独立任务文件夹</small><span class="mono">${esc(config.taskRoot)}</span>
+        <label class="line"><input type="checkbox" id="forceNew">同名同来源也另建工作区</label></div>
         <label class="bili-only">关联来源（选填）<input id="biliUrl" placeholder="BV 号、动态或图文链接"></label>
         <p class="file-only sub">
             <span class="bili-only">链接用于标记来源，请选择有权使用的导出文件。支持 data.replies 与楼中楼。</span>
@@ -150,7 +155,7 @@ function newTask(k = 2) {
         <label class="line file-only"><input id="fileSampling" type="checkbox">抽样导入并合并相似评论</label>
         <div class="form web-only">
             <label>网页地址<input id="sourceUrl" placeholder="粘贴 B 站动态链接或静态网页地址" oninput="resetWebPreview(true)"></label>
-            <p class="opus-note sub">仅在热评首页及可读取的回复中抽样，不能代表完整评论区。</p>
+            <p class="opus-note sub">可扩展一级评论的排序与分页，或补充同一动态的评论文件。</p>
             <div class="task-options">
                 <label>评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
                 <label>采集周期${select('freq',[[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']],0,'','采集周期')}</label>
@@ -164,6 +169,8 @@ function newTask(k = 2) {
         </div>
         <div class="warn" role="status"></div>
     </div>${actions(k===2?'开始采集':'选择文件并导入','submitTask(false)')}`)
+    $('stratify').checked=k===2
+    ratioHint()
 }
 
 function resetWebPreview(urlChanged = false) {
@@ -174,16 +181,19 @@ function resetWebPreview(urlChanged = false) {
     $('pop').querySelector('.actions .primary').textContent = $('mode').value==='2' ? '开始采集' : '选择文件并导入'
     if (urlChanged) {
         $('consent').checked = false
+        if ($('rootFile')?.dataset.path) setRootsFile()
         let host = ''
         try { host = new URL($('sourceUrl').value.trim()).hostname } catch {}
         form.dataset.bili = String(/(^|\.)bilibili\.com\.?$/i.test(host))
-        $('consentHint').textContent = form.dataset.bili==='true' ? '我了解本次仅读取公开热评样本' : '已确认该网页允许自动采集'
+        $('consentHint').textContent = form.dataset.bili==='true' ? '我了解本次仅在公开可见范围内采样' : '已确认该网页允许自动采集'
     }
 }
 
 function changeTaskMode() {
     const mode = $('mode').value
     $('taskForm').dataset.mode = mode
+    $('stratify').checked = mode==='2'
+    ratioHint()
     $('taskForm').querySelector('.warn').textContent = ''
     resetWebPreview(true)
 }
@@ -200,6 +210,7 @@ function taskParams(preview) {
         url,
         selector: $(web ? 'webSelector' : 'selector').value.trim(),
         preview,
+        forceNew: $('forceNew').checked,
         sampling: web || $('fileSampling').checked ? samplingParams() : undefined,
         ticket: web && !preview ? $('taskForm').dataset.ticket : undefined,
         freq: web && !bili ? +$('freq').value : 0
@@ -225,7 +236,7 @@ async function submitTask(preview) {
     const warning = form.querySelector('.warn')
     if (preview) resetWebPreview()
     controls.forEach(el => el.disabled = true)
-    warning.textContent = web ? (params.sampling?.expand && !params.ticket ? '正在读取热评及公开回复，可能需要约半分钟…' : '正在读取网页和评论，请稍候…') : '处理中…'
+    warning.textContent = web ? ((params.sampling?.expand || params.sampling?.widen) && !params.ticket ? '正在分层读取一级评论及公开回复，请稍候…' : '正在读取网页和评论，请稍候…') : '处理中…'
     const button = $('pop').querySelector('.actions .primary')
     const label = button.textContent
     button.textContent = preview ? '正在预览…' : '正在保存…'
@@ -264,6 +275,7 @@ async function submitTask(preview) {
         form.removeAttribute('aria-busy')
         controls.forEach(el => el.disabled = false)
         button.textContent = nextLabel
+        if (form.isConnected) ratioHint()
         if (warning.textContent.endsWith('…')) warning.textContent = ''
     }
 }
@@ -334,14 +346,51 @@ function spaceButtons() {
     return `<div class="tools">${B('打开已有目录','FolderOpen',`chooseFolder('open')`)}${B('新建工作区','FolderPlus',`chooseFolder('create')`,'primary')}</div>`
 }
 
+let taskLibrary=[]
+function taskFolders() {
+    const list=taskLibrary.map((t,i)=>{
+        const active=t.active
+        return `<button class="folder-row ${active?'current':''}" onclick="switchTask(${i})">
+            ${tile('FolderOpen')}<span class="grow ellipsis"><b>${esc(t.name)}</b>
+            <small class="ellipsis">${esc(t.folder)}　·　${esc(t.type)}　·　累计 ${N(t.count)} 条</small></span>
+            ${active?pill('当前'):'打开'} ${I('ChevronRight',15)}</button>`
+    }).join('')
+    return `<div class="stack">
+        <div class="between"><b>任务总目录</b><div class="tools">${B('打开目录','FolderOpen',"rpc('openFolder',{root:true})",'link')}${B('更改目录','','chooseFolder(\'root\')','link')}</div></div>
+        <div class="mono">${esc(config.taskRoot)}</div>
+        <div class="folder-list">${list||empty('新任务将在此目录下创建独立文件夹')}</div>
+        <small>切换后仅当前工作区的定时采集继续运行。更改总目录不会移动原有文件。</small></div>`
+}
 function workspace() {
-    modal('本地工作区', `<div class="stack"><span class="mono">${esc(config.workspace)}</span><p>选择本地文件夹存放数据库。切换后，原工作区的定时采集会暂停。</p>${spaceButtons()}</div>`)
+    modal('任务工作区',taskFolders()+`<div class="actions">${B('打开其他数据库','FolderOpen',`chooseFolder('open')`)}${B('新建采集','Plus','newTask()','primary')}</div>`,true)
+}
+
+async function switchTask(index) {
+    const entry=taskLibrary[index]
+    if(!entry) return
+    await rpc('switchTask',{folder:entry.folder})
+    closePop()
+    await sync()
+    const task=latestCapture()
+    if(task) showResults(task.id)
+    else go(1)
+}
+
+function resetWorkspaceView() {
+    view=tab=0
+    src=-1
+    focusIds=null
+    aiMsg=aiType=chartName=''
+    selectedReport=resultId=-1
+    topic=opinion=-1
+    resetData()
 }
 async function chooseFolder(mode) {
     let res = await rpc('workspace', {
         mode
     });
     closePop()
+    if (mode === 'root') { await sync(); return workspace() }
     if (mode === 'backup') return modal('备份完成', `<p>可通过打开工作区载入该副本。</p><span class="mono">${esc(res)}</span>`)
     view = tab = 0;
     src = -1;
@@ -355,7 +404,7 @@ async function chooseFolder(mode) {
 function settings() {
     let h = header('设置') + tabs(['常规与外观', '数据与存储', 'AI 接口', '关于'])
     if (tab === 0) return h + panel('个性化', setting('应用主题', '更改整个工作区的配色', select('theme', ['浅色', '深色', '跟随系统'], config.theme, `preference('theme',this.value)`)) + setting('关闭窗口后最小化到托盘', '后台继续执行当前工作区网页任务', sw('tray'))) + panel('本地工作区', setting(esc(s.name), esc(s.path), B('管理工作区', 'FolderOpen', 'workspace()')))
-    if (tab === 1) return h + panel('存储位置', setting('当前工作区', esc(s.path), B('迁移到新目录', 'HardDrive', `chooseFolder('move')`)) + setting('独立工作区', '支持打开备份副本，迁移时保留原库。', spaceButtons())) + panel('备份与恢复', setting('数据库备份', N(s.db.length) + ' 条评论 · 包含所有任务、分析报告和配置', B('创建快照', 'Save', `chooseFolder('backup')`)))
+    if (tab === 1) return h + panel('任务工作区',taskFolders()) + panel('存储位置', setting('当前工作区', esc(s.path), B('迁移到新目录', 'HardDrive', `chooseFolder('move')`)) + setting('独立工作区', '支持打开备份副本，迁移时保留原库。', spaceButtons())) + panel('备份与恢复', setting('数据库备份', N(s.db.length) + ' 条评论 · 包含所有任务、分析报告和配置', B('创建快照', 'Save', `chooseFolder('backup')`)))
     if (tab === 2) return h + panel('可选 AI 服务', setting('启用 AI 图表推荐', '只发送用户主动提交的提示词。服务只返回图表类型。', sw('ai')) + `<div class="box">兼容 Chat Completions。通过系统环境变量设置 DATASCOPE_AI_URL（完整 HTTPS 接口）、DATASCOPE_AI_KEY、DATASCOPE_AI_MODEL 后重启应用。密钥不会保存到工作区。</div>` + B('进入 AI 助手', 'Sparkles', 'go(8)', 'link'))
-    return h + panel('DataScope 0.3.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
+    return h + panel('DataScope 0.4.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
 }

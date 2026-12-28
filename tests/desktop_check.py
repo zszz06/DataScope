@@ -52,6 +52,14 @@ SCRIPT = """
     $('sourceUrl').value = 'https://www.bilibili.com/opus/123456'
     $('sourceUrl').dispatchEvent(new Event('input'))
     if ($('webSelector').offsetWidth || $('freq').offsetWidth) throw Error('Static controls shown')
+    $('sampleSize').value='10'
+    $('rootPct').value='30'
+    ratioChanged()
+    if ($('replyPct').value!=='70' || !samplingParams().widen || samplingParams().rootPct!==30)
+        throw Error('Ratio controls')
+    $('replyPct').value='0'
+    ratioChanged(true)
+    if ($('rootPct').value!=='100' || samplingParams().expand) throw Error('Root only')
     closePop()
     await demo()
     const total=s.db.length
@@ -107,6 +115,10 @@ SCRIPT = """
     const totals=weightedBreakdown(scoped())
     if(totals.total!==3 || totals.originals!==5 || totals.emotions[0]!==2 || !weightedReport(scoped()).includes('66.7%'))
         throw Error('Weighted totals')
+    go(1)
+    if ($$('.folder-row').length!==1) throw Error('No task workspace')
+    await switchTask(0)
+    if (resultId!==0 || tab!==5) throw Error('Task switch')
     const views=JSON.parse(checkViews())
     for(let i=0;i<10;i++){
         go(i)
@@ -162,7 +174,11 @@ def main():
                 fetch.assert_called_once()
         w.bridge.executor.shutdown()
         if not status:
-            state = Service(base).store.snapshot()
+            active = Service(base)
+            assert len(active.store.snapshot()["db"]) == 2
+            assert len(active.library.list()) == 1
+            active.call("workspace", {"mode": "open", "path": str(base / "我的数据")})
+            state = active.store.snapshot()
             assert state["db"][0]["star"] and state["reports"] and state["charts"]
         return status
 
