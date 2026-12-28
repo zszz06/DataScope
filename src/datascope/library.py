@@ -26,13 +26,55 @@ class TaskLibrary:
     def __init__(self, root):
         self.root = Path(root).resolve()
 
+    def destination(self, group):
+        if group == "":
+            return self.root
+        if (
+            not isinstance(group, str)
+            or not group
+            or group != safe_name(group)
+            or group != group.strip()
+        ):
+            raise ValueError("请使用 1 至 42 个字符的有效分组名称，不能包含路径或保留名称。")
+        folder = self.root / group
+        if (
+            folder.is_symlink()
+            or folder.is_junction()
+            or folder.resolve().parent != self.root
+            or (folder.exists() and not folder.is_dir())
+            or (folder / "data.sqlite3").exists()
+        ):
+            raise ValueError("分组目录不可用或已是独立工作区，请更换名称。")
+        return folder
+
+    @staticmethod
+    def directories(parent):
+        for child in parent.iterdir():
+            if (
+                not child.name.startswith(".")
+                and not child.is_symlink()
+                and not child.is_junction()
+                and child.is_dir()
+            ):
+                yield child
+
+    def folders(self):
+        # One optional subject level. Never descend inside a workspace.
+        for top in self.directories(self.root):
+            if (top / "data.sqlite3").exists():
+                yield top, ""
+            else:
+                try:
+                    for child in self.directories(top):
+                        yield child, top.name
+                except OSError:
+                    continue
+
     def list(self):
         if not self.root.is_dir():
             return []
         result = []
-        for folder in self.root.iterdir():
-            if folder.name.startswith(".") or folder.is_symlink() or folder.is_junction():
-                continue
+        for folder, group in self.folders():
             path = folder / "data.sqlite3"
             if not path.is_file() or path.is_symlink():
                 continue
@@ -54,7 +96,13 @@ class TaskLibrary:
                             name=f"{folder.name} · {len(tasks)} 个历史任务", type="旧工作区"
                         )
                     result.append(
-                        {**item, "folder": folder.name, "count": total, "date": changed or ""}
+                        {
+                            **item,
+                            "folder": folder.relative_to(self.root).as_posix(),
+                            "group": group,
+                            "count": total,
+                            "date": changed or "",
+                        }
                     )
             except (sqlite3.Error, OSError):
                 continue
@@ -65,13 +113,17 @@ class TaskLibrary:
             raise ValueError("工作区不存在或已移动，请重新选择。")
         return self.root / folder
 
-    def write_task(self, name, kind, url, selector, write, *, force_new=False, active=None):
+    def write_task(
+        self, name, kind, url, selector, write, *, group="", force_new=False, active=None
+    ):
+        parent = self.destination(group)
         self.root.mkdir(parents=True, exist_ok=True)
         if not force_new:
             matches = [
                 self.root / entry["folder"]
                 for entry in self.list()
-                if (entry["name"], entry["type"], entry["url"], entry["selector"])
+                if (self.root / entry["folder"]).parent == parent
+                and (entry["name"], entry["type"], entry["url"], entry["selector"])
                 == (name, kind, url, selector)
             ]
             if active in matches or len(matches) == 1:
@@ -82,8 +134,9 @@ class TaskLibrary:
             staging = Store(tmp)
             result = write(staging)
             base = safe_name(name)
+            parent.mkdir(exist_ok=True)
             for i in range(1, 10001):
-                folder = self.root / (base if i == 1 else f"{base} ({i})")
+                folder = parent / (base if i == 1 else f"{base} ({i})")
                 try:
                     folder.mkdir()
                 except FileExistsError:

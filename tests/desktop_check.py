@@ -86,6 +86,11 @@ SCRIPT = """
     $('sourceUrl').value = 'https://example.org/'
     $('sourceUrl').dispatchEvent(new Event('input'))
     $('consent').checked = true
+    $('taskGroup').value=':new'
+    chooseTaskGroup()
+    $('newGroupName').value='测试主题'
+    showTaskDestination()
+    if (!$('groupPath').textContent.includes('测试主题')) throw Error('Group preview')
     $('sampleSize').value=5
     $('sampleMode').value='order'
     await submitTask(true)
@@ -117,6 +122,21 @@ SCRIPT = """
         throw Error('Weighted totals')
     go(1)
     if ($$('.folder-row').length!==1) throw Error('No task workspace')
+    if (taskLibrary[0].group!=='测试主题') throw Error('Missing group')
+    const toggle=document.querySelector('.group-toggle')
+    toggle.click()
+    if (document.querySelector('.folder-row').offsetWidth) throw Error('Collapse')
+    toggle.click()
+    newTask()
+    $('sourceUrl').value='https://example.org/'
+    resetWebPreview(true)
+    if (taskGroupName()!=='测试主题') throw Error('Source suggestion')
+    $('taskGroup').value=''
+    chooseTaskGroup()
+    resetWebPreview(true)
+    if (taskGroupName()!=='') throw Error('Manual selection reset')
+    if (sourceIdentity('https://www.bilibili.com/opus/111?ref=abc')!==sourceIdentity('https://t.bilibili.com/111')) throw Error('Dynamic identity')
+    closePop()
     await switchTask(0)
     if (resultId!==0 || tab!==5) throw Error('Task switch')
     const views=JSON.parse(checkViews())

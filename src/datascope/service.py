@@ -118,6 +118,8 @@ class Service:
         self.preferences()
 
     def collect(self, p):
+        group = p.get("group", "")
+        self.library.destination(group)
         canonical = opus_url(p["url"])
         url = canonical or p["url"]
         selector = "" if canonical else p["selector"].strip()
@@ -183,6 +185,7 @@ class Service:
                 rows, name, url, "网页", selector, 0 if canonical else p["freq"], capture=info
             ),
             force_new=p.get("forceNew", False),
+            group=group,
             active=self.store.folder,
         )
         self.activate(workspace)
@@ -237,7 +240,7 @@ class Service:
         if not db:
             raise ValueError("工作区不可用，请重新选择")
         if op == "demo":
-            if db.folder.parent == self.library.root:
+            if self.library.root in db.folder.parents:
                 db = Store(self.base / "示例工作区")
                 self.activate(db)
             example(db)
@@ -256,6 +259,7 @@ class Service:
                 selector,
                 lambda dest: dest.load_file(path, name, url, selector, sampling),
                 force_new=p.get("forceNew", False),
+                group=p.get("group", ""),
                 active=self.store.folder,
             )
             self.activate(workspace)

@@ -135,3 +135,41 @@ def test_task_folders_isolation_and_reuse(tmp_path):
     with pytest.raises(ValueError):
         s.call("import", dict(args, name="bad"))
     assert s.store.folder == first and len(list(Path(root).iterdir())) == 2
+
+
+def test_task_groups(tmp_path):
+    s = Service(tmp_path / "app")
+    f = tmp_path / "sample.csv"
+    f.write_text("id,text\n1,first", encoding="utf8")
+    args = dict(path=str(f), name="采样", group="主题甲")
+    root = s.library.root
+    for group in ["主题甲", "主题乙", ""]:
+        assert s.call("import", dict(args, group=group))["added"] == 1
+        assert s.store.folder == root / group / "采样"
+    assert s.call("import", args)["added"] == 0
+    assert s.store.folder == root / "主题甲" / "采样"
+    s.call("import", dict(args, forceNew=True))
+    assert s.store.folder.name == "采样 (2)"
+    s.call("switchTask", {"folder": "主题乙/采样"})
+    app = Service(tmp_path / "app")
+    entries = app.call("get", {})["library"]
+    assert len(entries) == 4
+    assert [e["group"] for e in entries if e["active"]] == ["主题乙"]
+    for group in ["采样", "../bad", "x/y", "C:bad", "CON", ".client", "x.", "..", "a" * 43]:
+        with pytest.raises(ValueError, match="分组"):
+            app.call("import", dict(args, group=group))
+    assert app.store.folder == root / "主题乙" / "采样"
+    with pytest.raises(ValueError):
+        app.call("switchTask", {"folder": "主题甲/../主题乙/采样"})
+    assert len(app.library.list()) == 4
+
+
+def test_group_preview_does_not_create_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr("datascope.service.fetch", lambda *_: BASE)
+    s = Service(tmp_path)
+    args = dict(name="主页", selector=".comment", url="https://example.org/", freq=0, group="测试")
+    preview = s.call("web", dict(args, preview=True))
+    assert not (s.library.root / "测试").exists()
+    s.call("web", dict(args, ticket=preview["ticket"], group="目标"))
+    assert s.store.folder == s.library.root / "目标" / "主页"
+    assert not (s.library.root / "测试").exists()

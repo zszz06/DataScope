@@ -71,14 +71,16 @@ class Bridge(QObject):
                 else Path(self.service.config["workspace"])
             )
             try:
-                if p.get("root"):
+                if p.get("group"):
+                    target = self.service.library.destination(p["group"])
+                elif p.get("root"):
                     target.mkdir(exist_ok=True, parents=True)
                 if not target.is_dir() or not QDesktopServices.openUrl(
                     QUrl.fromLocalFile(str(target))
                 ):
                     raise OSError()
                 self.answer.emit(num, '{"result":true}')
-            except OSError:
+            except (OSError, ValueError):
                 self.answer.emit(num, '{"error":"无法打开该目录"}')
             return
         if op == "chooseRoots":

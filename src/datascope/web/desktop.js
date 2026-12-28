@@ -139,13 +139,58 @@ async function detail(id) {
     modal('评论详情', `<div class="stack"><div class="flex">${cover(r.src)}<div class="grow"><b>${esc(s.tasks[r.src].name)}</b><small>${r.stamp}　·　${r.reply?'楼中楼':'一级评论'}　·　${r.like??'未知'} 赞</small></div>${badge(r.e)}</div>${parent?'<div class="box sub">上文　'+esc(parent.text)+'</div>':r.reply?'<div class="sub">当前任务中没有可见的上文。</div>':''}<p class="quote">${esc(r.text)}</p><div class="sub">主题　${subjects[r.t]||other}　·　编号 ${r.id}　${supportBadge(r)}</div>${r.copies>1?`<details ontoggle="if(this.open)loadEvidence(${id})"><summary>查看另外 ${N(r.copies-1)} 条相似原评</summary><div class="stack" id="evidence"></div></details>`:''}<div class="form"><label>人工校正情感${select('fix',emo,emo[r.e])}</label></div>${versions.length?'<details><summary>历史版本</summary>'+versions.map(v=>`<p class="sub">${v.at} · ${v.likes??'未知'} 赞<br>${esc(v.body)}</p>`).join('')+'</details>':''}<div class="between">${B(r.star?'取消星标':'添加星标','Star',`star(${id})`)}${B('保存校正','Check',`mutate('override',[${id}],$('fix').selectedIndex)`,'primary')}</div></div>`)
 }
 
-function newTask(k = 2) {
+function groupChoices() {
+    const names=[...new Set(taskLibrary.map(t=>t.group).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh'))
+    return select('taskGroup',[['','未分组（总目录）'],...names,[':new','＋ 新建分组…']],'','chooseTaskGroup()','所属分组')
+}
+
+function sourceIdentity(value) {
+    try {
+        const url=new URL(value.trim())
+        const host=url.hostname.toLowerCase()
+        const match=host==='t.bilibili.com' ? url.pathname.match(/^\/(\d+)\/?$/)
+            : ['www.bilibili.com','bilibili.com'].includes(host) && url.pathname.match(/^\/opus\/(\d+)\/?$/)
+        if (match) return 'opus:'+match[1]
+    } catch {}
+    return value.trim()
+}
+
+function suggestTaskGroup() {
+    const control=$('taskGroup')
+    if (control.dataset.manual) return
+    const field=[$('biliUrl'),null,$('sourceUrl')][+$('mode').value]
+    const source=sourceIdentity(field?.value||'')
+    const matches=new Set(taskLibrary.filter(t=>source && sourceIdentity(t.url||'')===source).map(t=>t.group))
+    control.value=matches.size===1 ? [...matches][0] : ''
+    showTaskDestination()
+}
+
+function chooseTaskGroup() {
+    $('taskGroup').dataset.manual='true'
+    showTaskDestination()
+}
+
+function taskGroupName() {
+    return $('taskGroup').value===':new' ? $('newGroupName').value.trim() : $('taskGroup').value
+}
+
+function showTaskDestination() {
+    const control=$('taskGroup')
+    const group=taskGroupName()
+    $('newGroupName').hidden=control.value!==':new'
+    $('groupHint').textContent=group && !control.dataset.manual ? '已匹配同一来源' : ''
+    $('groupPath').textContent=config.taskRoot+(group?'\\'+group:'')+'\\任务文件夹'
+}
+
+function newTask(k = 2, group = null) {
     modal('新建采集任务', `<div class="form" id="taskForm" data-mode="${k}">
         <label>数据来源${select('mode',[[2,'网页链接（B 站动态 / 静态网页）'],[0,'B 站评论文件'],[1,'通用评论文件']],k,'changeTaskMode()', '数据来源')}</label>
         <label>任务名称<input id="tname" maxlength="60" placeholder="可留空，默认使用文件名或网页域名"></label>
-        <div class="workspace-dest"><small>保存到独立任务文件夹</small><span class="mono">${esc(config.taskRoot)}</span>
+        <div class="workspace-dest"><div class="group-fields"><label>所属分组 ${groupChoices()}</label><small id="groupHint"></small></div>
+        <input id="newGroupName" aria-label="新分组名称" placeholder="输入分组名称，如明日方舟" maxlength="42" oninput="showTaskDestination()" hidden>
+        <span class="mono" id="groupPath"></span>
         <label class="line"><input type="checkbox" id="forceNew">同名同来源也另建工作区</label></div>
-        <label class="bili-only">关联来源（选填）<input id="biliUrl" placeholder="BV 号、动态或图文链接"></label>
+        <label class="bili-only">关联来源（选填）<input id="biliUrl" oninput="suggestTaskGroup()" placeholder="BV 号、动态或图文链接"></label>
         <p class="file-only sub">
             <span class="bili-only">链接用于标记来源，请选择有权使用的导出文件。支持 data.replies 与楼中楼。</span>
             <span class="general-only">支持 CSV、JSON 或已保存的静态 HTML。</span>
@@ -169,6 +214,10 @@ function newTask(k = 2) {
         </div>
         <div class="warn" role="status"></div>
     </div>${actions(k===2?'开始采集':'选择文件并导入','submitTask(false)')}`)
+    if(group!==null) {
+        $('taskGroup').value=group
+        chooseTaskGroup()
+    } else suggestTaskGroup()
     $('stratify').checked=k===2
     ratioHint()
 }
@@ -180,6 +229,7 @@ function resetWebPreview(urlChanged = false) {
     form.querySelector('.warn').textContent = ''
     $('pop').querySelector('.actions .primary').textContent = $('mode').value==='2' ? '开始采集' : '选择文件并导入'
     if (urlChanged) {
+        suggestTaskGroup()
         $('consent').checked = false
         if ($('rootFile')?.dataset.path) setRootsFile()
         let host = ''
@@ -203,6 +253,8 @@ function taskParams(preview) {
     const web = mode === '2'
     const url = web ? $('sourceUrl').value.trim() : mode === '0' ? $('biliUrl').value.trim() : ''
     const bili = web && $('taskForm').dataset.bili === 'true'
+    const group=taskGroupName()
+    if ($('taskGroup').value===':new' && !group) throw Error('请输入分组名称')
     if (web && !$('consent').checked) throw Error(bili?'请先确认采集范围':'请确认自动采集许可')
     if (web && !/^https?:\/\/\S+$/i.test(url)) throw Error('请填写网页 URL')
     return {
@@ -210,6 +262,7 @@ function taskParams(preview) {
         url,
         selector: $(web ? 'webSelector' : 'selector').value.trim(),
         preview,
+        group,
         forceNew: $('forceNew').checked,
         sampling: web || $('fileSampling').checked ? samplingParams() : undefined,
         ticket: web && !preview ? $('taskForm').dataset.ticket : undefined,
@@ -347,13 +400,34 @@ function spaceButtons() {
 }
 
 let taskLibrary=[]
+function toggleGroup(button) {
+    const list=button.parentElement.nextElementSibling
+    list.hidden=!list.hidden
+    button.setAttribute('aria-expanded',String(!list.hidden))
+}
+
 function taskFolders() {
-    const list=taskLibrary.map((t,i)=>{
-        const active=t.active
-        return `<button class="folder-row ${active?'current':''}" onclick="switchTask(${i})">
-            ${tile('FolderOpen')}<span class="grow ellipsis"><b>${esc(t.name)}</b>
-            <small class="ellipsis">${esc(t.folder)}　·　${esc(t.type)}　·　累计 ${N(t.count)} 条</small></span>
-            ${active?pill('当前'):'打开'} ${I('ChevronRight',15)}</button>`
+    const groups=new Map()
+    taskLibrary.forEach((t,i)=>{
+        if (!groups.has(t.group)) groups.set(t.group,[])
+        groups.get(t.group).push(i)
+    })
+    const list=[...groups.entries()].sort((a,b)=>Number(b[1].some(i=>taskLibrary[i].active))-Number(a[1].some(i=>taskLibrary[i].active))).map(([name,ids])=>{
+        const current=ids.some(i=>taskLibrary[i].active)
+        const rows=ids.map(i=>{
+            const t=taskLibrary[i]
+            return `<button class="folder-row ${t.active?'current':''}" onclick="switchTask(${i})">
+            ${tile('Database')}<span class="grow ellipsis"><b>${esc(t.name)}</b>
+            <small class="ellipsis">${esc(t.folder.split('/').pop())}　·　${esc(t.type)}　·　累计 ${N(t.count)} 条</small></span>
+            ${t.active?pill('当前'):'打开'} ${I('ChevronRight',15)}</button>`
+        }).join('')
+        const first=ids[0]
+        return `<section class="task-group"><div class="group-head">
+            <button class="group-toggle ghost" aria-expanded="${current||groups.size===1}" onclick="toggleGroup(this)">
+            ${I('ChevronRight',14)}${I('FolderOpen')}<b class="ellipsis">${esc(name||'未分组')}</b>${pill(ids.length+' 个任务')}</button>
+            ${B('打开目录','',`rpc('openFolder',{root:true,group:taskLibrary[${first}].group})`,'link')}
+            ${B('在此新建','Plus',`newTask(2,taskLibrary[${first}].group)`,'link')}</div>
+            <div class="group-rows" ${current||groups.size===1?'':'hidden'}>${rows}</div></section>`
     }).join('')
     return `<div class="stack">
         <div class="between"><b>任务总目录</b><div class="tools">${B('打开目录','FolderOpen',"rpc('openFolder',{root:true})",'link')}${B('更改目录','','chooseFolder(\'root\')','link')}</div></div>
