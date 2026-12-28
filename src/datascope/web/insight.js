@@ -5,7 +5,7 @@ let topic = -1,
     dedup = false
 
 function comments(a) {
-    return a.map(r => `<div class="row click" onclick="detail(${r.id})"><div class="grow"><div class="flex wrap">${badge(r.e)}<span class="sub">${subjects[r.t]||other} · ${time(r)}　${I('ThumbsUp',13)} ${r.like??"—"}</span></div><p style="margin-top:6px;overflow-wrap:anywhere">${esc(r.text)}</p></div>${ib('ChevronRight',`event.stopPropagation();detail(${r.id})`,'查看原文')}</div>`).join('') || empty('该范围暂无评论')
+    return a.map(r => `<div class="row click" onclick="detail(${r.id})"><div class="grow"><div class="flex wrap">${badge(r.e)}${supportBadge(r)}<span class="sub">${subjects[r.t]||other} · ${time(r)}　${I('ThumbsUp',13)} ${r.like??"—"}</span></div><p style="margin-top:6px;overflow-wrap:anywhere">${esc(r.text)}</p></div>${ib('ChevronRight',`event.stopPropagation();detail(${r.id})`,'查看原文')}</div>`).join('') || empty('该范围暂无评论')
 }
 
 function stats() {
@@ -74,7 +74,7 @@ function insight() {
     let list = topics(a),
         selTopic = topic === -1 || !list.some(x => x[2] === topic) ? list[0][2] : topic,
         sub = a.filter(r => r.t === selTopic)
-    if (tab === 0) return title + `<div class="equal">${panel('评论情感',ring(a))}${panel('话题热度',bars(list,'topicDetails'))}</div>` + panel('不同话题中的情感占比', `<div class="flex leg">${emo.map((e,i)=>`<span>${dot(ec[i])}${e}</span>`).join('')}</div>${list.map(([name,n,i])=>`<div class="row click" onclick="topicDetails(${i})"><span style="min-width:70px">${name}</span><div class="grow flex" style="gap:2px">${count(a.filter(r=>r.t===i),'e',4).map((v,j)=>v?`<i data-tip="${emo[j]} ${pct(v,n)}" style="background:${ec[j]};flex:${v};height:13px;border-radius:3px"></i>`:'').join('')}</div><span style="min-width:70px;text-align:right">${N(n)} 条</span>${I('ChevronRight',14)}</div>`).join('')}`) + `<small>主题与情感按导入标签或本地算法估算。评论的情绪不等同于对某个观点的支持率。</small>`
+    if (tab === 0) return title + opinionPanel(a) + `<div class="equal">${panel('评论情感',ring(a))}${panel('话题热度',bars(list,'topicDetails'))}</div>` + panel('不同话题中的情感占比', `<div class="flex leg">${emo.map((e,i)=>`<span>${dot(ec[i])}${e}</span>`).join('')}</div>${list.map(([name,n,i])=>`<div class="row click" onclick="topicDetails(${i})"><span style="min-width:70px">${name}</span><div class="grow flex" style="gap:2px">${count(a.filter(r=>r.t===i),'e',4).map((v,j)=>v?`<i data-tip="${emo[j]} ${pct(v,n)}" style="background:${ec[j]};flex:${v};height:13px;border-radius:3px"></i>`:'').join('')}</div><span style="min-width:70px;text-align:right">${N(n)} 条</span>${I('ChevronRight',14)}</div>`).join('')}`) + `<small>主题与情感按导入标签或本地算法估算。评论的情绪不等同于对某个观点的支持率。</small>`
     if (tab === 1 || tab === 2) {
         let arr = tab === 1 ? sub : a.filter(r => (topic < 0 || r.t === topic) && (opinion < 0 || opinion === r.e))
         return title + `<div class="chips">${tab===2?B('全部话题','','topic=-1;render()',topic===-1?'on':''):''}${list.map(([name,n,i])=>B(name+' '+N(n),'',`topic=${i};render()`,(tab===1?selTopic:topic)===i?'on':'')).join('')}</div>` + (tab === 1 ? `<div class="cols">${panel('话题代表原评',comments(reps(arr).slice(0,3)),B('查看全部原文','ArrowRight',`drill(-1,${selTopic})`,'link'))}${panel('情感分布',ring(arr).replaceAll('drill(','topicDrill('))}</div>` : panel('代表性原评', comments(reps(arr)), select('op', [
@@ -88,7 +88,10 @@ function insight() {
         if (!groups.has(k)) groups.set(k, []);
         groups.get(k).push(r)
     })
-    return title + panel('相同文本分组', `<div class="box">原始评论 ${N(a.length)} 条　·　独立文本 ${N(groups.size)} 条　·　重复 ${N(a.length-groups.size)} 条</div>` + Array.from(groups.values()).filter(g => g.length > 1).sort((a, b) => b.length - a.length).slice(0, 12).map(g => `<div class="row"><span class="grow ellipsis">${esc(g[0].text)}</span>${pill(N(g.length)+' 条')}${B('查看原文','',`groupData(${g[0].id})`,'link')}</div>`).join('') + '<small>本页演示精确文本去重，不删除原记录。</small>')
+    const merged=a.filter(r=>r.copies>1).sort((x,y)=>y.copies-x.copies)
+    return title + panel('采集时合并的相似评论', merged.length ?
+        `<p class="sub">共 ${N(merged.length)} 组，另含 ${N(sum(merged,r=>r.copies-1))} 条相似原评。点击代表评论查看同组原文。</p>${comments(merged.slice(0,20))}` :
+        '<p class="sub">本范围内没有合并记录。历史数据和普通文件导入保留原始条数。</p>') + panel('相同文本分组', `<div class="box">原始评论 ${N(a.length)} 条　·　独立文本 ${N(groups.size)} 条　·　重复 ${N(a.length-groups.size)} 条</div>` + Array.from(groups.values()).filter(g => g.length > 1).sort((a, b) => b.length - a.length).slice(0, 12).map(g => `<div class="row"><span class="grow ellipsis">${esc(g[0].text)}</span>${pill(N(g.length)+' 条')}${B('查看原文','',`groupData(${g[0].id})`,'link')}</div>`).join('') + '<small>此处仅比较已保存样本中的完全相同文本，不删除记录。</small>')
 }
 
 function topicDrill(e) {
@@ -148,4 +151,40 @@ function dayData(d) {
     go(2);
     df.ids = ids;
     render()
+}
+
+function weightedBreakdown(a) {
+    const emotions = Array(4).fill(0), topicWeights = Array(subjects.length+1).fill(0)
+    let total=0, originals=0
+    for (const r of a) {
+        const w=r.weight??1
+        total+=w
+        originals+=r.copies??1
+        emotions[r.e]+=w
+        topicWeights[r.t]+=w
+    }
+    return {emotions,topicWeights,total,originals}
+}
+
+function opinionPanel(a) {
+    const {emotions,topicWeights,total,originals}=weightedBreakdown(a)
+    const plain=count(a,'e',4)
+    const line=(name,n,w,color)=>`<div class="weight-line">
+        <span class="ellipsis">${name}</span><span class="sub">${pct(n,a.length)}</span>
+        <div class="weight-track"><i style="background:${color};width:${w*100/total}%"></i></div>
+        <b>${pct(w,total)}</b></div>`
+    const head='<div class="weight-caption sub">左侧为按条数占比，右侧为加权占比</div>'
+    const t=topics(a).sort((x,y)=>topicWeights[y[2]]-topicWeights[x[2]])
+    return panel('加权风向',`<div class="equal">
+        <div><h3>情感分布</h3>${head}${emotions.map((w,i)=>line(emo[i],plain[i],w,ec[i])).join('')}</div>
+        <div><h3>主要话题</h3>${head}${t.slice(0,4).map(([name,n,i],k)=>line(name,n,topicWeights[i],col[k])).join('')}</div>
+        </div><small>同组原评 1、2、4、8、16 条分别计 1、1.5、2、2.5、3 倍，最高 3 倍。仅调整风向占比，样本量和点赞数不变。权重不代表独立用户数。</small>`,
+        pill(N(a.length)+' 条样本 · '+N(originals)+' 条原评'))
+}
+
+function weightedReport(a) {
+    const {emotions,topicWeights,total,originals}=weightedBreakdown(a)
+    return ['## 加权风向', '', `样本 ${a.length} 条，含原评 ${originals} 条。同组原评数每翻倍增加 0.5 倍权重，最高 3 倍。仅对加权占比生效。`,
+        '', ...emotions.map((w,i)=>emo[i]+'　'+pct(w,total)), '',
+        ...topics(a).sort((x,y)=>topicWeights[y[2]]-topicWeights[x[2]]).map(([name,,i])=>name+'　'+pct(topicWeights[i],total))].join('\n')
 }

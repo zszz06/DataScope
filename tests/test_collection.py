@@ -98,3 +98,49 @@ def test_static_preview_expiry_and_scope(tmp_path, monkeypatch):
     s.call("workspace", {"mode": "create", "path": str(tmp_path / "fresh")})
     with pytest.raises(ValueError, match="过期"):
         s.call("web", dict(p, ticket=pre["ticket"]))
+
+
+def test_reply_pages_round_robin_and_overlap(monkeypatch):
+    from datascope.bilibili import expand_pool
+
+    calls = []
+
+    def request(url, api, p):
+        root, pn = p["root"], p["pn"]
+        calls.append((root, pn))
+        child = dict(
+            oid=789,
+            type=11,
+            rpid=int(root) * 100 + pn,
+            root=int(root),
+            parent=int(root),
+            content={"message": "测试正文"},
+        )
+        return {"code": 0, "data": {"replies": [child], "page": {"num": pn, "count": 2, "size": 1}}}
+
+    monkeypatch.setattr("datascope.bilibili._request", request)
+    monkeypatch.setattr("datascope.bilibili.time.sleep", lambda seconds: None)
+    rows = [{"id": "1", "parent": "0"}, {"id": "2", "parent": "0"}, {"id": "101", "parent": "1"}]
+    pool, meta = expand_pool(URL, THREAD, rows)
+    assert calls == [("1", 1), ("2", 1), ("1", 2), ("2", 2)]
+    assert len(pool) == 6 and meta == dict(pages=4, limited=False, roots=2)
+    monkeypatch.setattr("datascope.bilibili._request", lambda *_: {"code": -352})
+    with pytest.raises(ValueError, match="停止"):
+        expand_pool(URL, THREAD, rows)
+
+
+def test_expand_choice_reused_on_refresh(monkeypatch, tmp_path):
+    s = Service(tmp_path)
+    main = [{"id": "1", "parent": "0", "text": "原评"}]
+
+    def expand(url, thread, rows):
+        return [*rows, {"id": "2", "parent": "1", "text": "公开回复"}], {"pages": 1}
+
+    for mod in ("service", "store"):
+        monkeypatch.setattr(f"datascope.{mod}.fetch_replies", lambda *_: (main, 90))
+        monkeypatch.setattr(f"datascope.{mod}.expand_pool", expand)
+    s.call("web", dict(url=URL, thread=THREAD, sampling={"expand": True, "limit": 2}))
+    s.call("refresh", {"id": 0})
+    assert s.store.snapshot()["tasks"][0]["capture"]["count"] == 2
+    s.call("refresh", {"id": 0, "sampling": {"expand": False}})
+    assert s.store.snapshot()["tasks"][0]["capture"]["count"] == 1

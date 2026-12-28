@@ -78,16 +78,35 @@ SCRIPT = """
     $('sourceUrl').value = 'https://example.org/'
     $('sourceUrl').dispatchEvent(new Event('input'))
     $('consent').checked = true
+    $('sampleSize').value=5
+    $('sampleMode').value='order'
     await submitTask(true)
     if (!$('taskForm').dataset.ticket || $('webPreview').querySelector('img'))
         throw Error('Unsafe or missing preview')
     await submitTask(false)
     if (view!==1 || tab!==5 || $$('.sample-row').length!==2) throw Error('Missing collection results')
+    const task=s.tasks[resultId]
+    if (task.capture.sample.merged!==3 || task.capture.count!==2 || task.capture.sample.limit!==5)
+        throw Error('Sample count')
+    document.querySelector('.sample-list .seg button:last-child').click()
+    if ($$('.sample-row').length!==1) throw Error('Merged filter')
+    const first=resultRows(task).find(r=>r.copies===4)
+    if (!first || first.weight!==2) throw Error('Weight')
+    await detail(first.id)
+    await loadEvidence(first.id)
+    if ($$('#evidence .box').length!==3) throw Error('Evidence missing')
+    closePop()
+    adjustSample(task.id)
+    if ($('sampleSize').value!=='5'|| $('sampleMode').value!=='order') throw Error('Settings lost')
+    closePop()
     go(0)
     document.querySelector('.result-link').click()
     if ($$('.sample-row').length!==2) throw Error('Recent results shortcut')
     analyzeResult(resultId)
     if (scoped().length!==2) throw Error('Sample scope')
+    const totals=weightedBreakdown(scoped())
+    if(totals.total!==3 || totals.originals!==5 || totals.emotions[0]!==2 || !weightedReport(scoped()).includes('66.7%'))
+        throw Error('Weighted totals')
     const views=JSON.parse(checkViews())
     for(let i=0;i<10;i++){
         go(i)
@@ -136,7 +155,7 @@ def main():
 
         QTimer.singleShot(1000, ready)
         QTimer.singleShot(35000, lambda: finish("timeout"))
-        rows = [{"text": "<img src=x>正文"}, {"text": "第二条"}]
+        rows = [{"text": "<img src=x>正文很好看"}] * 4 + [{"text": "第二条"}]
         with patch("datascope.service.fetch", return_value=rows) as fetch:
             status = app.exec()
             if not status:

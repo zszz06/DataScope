@@ -1013,7 +1013,7 @@ dialog::backdrop {
 dialog[open]:has(#taskForm) {
     display: flex;
     flex-direction: column;
-    height: min(560px, 92dvh);
+    height: min(660px, 92dvh);
     overflow: hidden
 }
 
@@ -1439,3 +1439,32 @@ body.mini {
     .result-stats strong { font-size: 23px }
     .result-summary .flex, .sample-list .title { flex-wrap: wrap }
 }
+
+.sample-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px 12px
+}
+.sample-controls small { grid-column: 1 / -1 }
+#taskForm:not([data-mode="2"]):not(:has(#fileSampling:checked)) .sample-controls { display:none }
+.sample-summary { display:flex; align-items:center; justify-content:space-between; gap:10px }
+.sampling-info { font-size:13px; margin:6px 0; line-height:1.7 }
+.sampling-info b { color:var(--accent) }
+.weight-caption { margin:5px 0 12px }
+.weight-line {
+    display:grid;
+    grid-template-columns: minmax(52px,1.3fr) 48px minmax(50px,2fr) 56px;
+    gap:8px;
+    align-items:center;
+    margin:10px 0;
+    font-size:13px
+}
+.weight-track { height:8px; background:var(--line); border-radius:8px; overflow:hidden }
+.weight-track i { display:block; height:100%; border-radius:8px }
+.weight-line b { text-align:right }
+#evidence { margin-top:10px }
+#evidence .quote { overflow-wrap:anywhere }
+
+#taskForm:not([data-bili="true"]) .expand-option,
+#taskForm:not([data-mode="2"]) .expand-option { display:none }
+.sample-controls .expand-option { grid-column:1/-1; margin-top:6px }

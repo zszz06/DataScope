@@ -10,7 +10,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .analysis import LABELS, analyze, sentiment, terms
-from .bilibili import fetch_replies
+from .bilibili import expand_pool, fetch_replies
+from .sampling import options, sample, weight
 from .sources import CST, fetch, normalize, now, read_payload
 
 SCHEMA = """
@@ -21,6 +22,9 @@ CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY AUTOINCREMENT,src INT
     topic TEXT, emotion INTEGER, override INTEGER, star INTEGER DEFAULT 0, bin INTEGER DEFAULT 0,
     UNIQUE(src,external));
 CREATE INDEX IF NOT EXISTS published ON comments(at);
+CREATE TABLE IF NOT EXISTS similar(
+    comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE,
+    copies INTEGER NOT NULL, evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history(id INTEGER REFERENCES comments(id) ON DELETE CASCADE,
     at TEXT, body TEXT, likes INTEGER);
 CREATE INDEX IF NOT EXISTS versions ON history(id);
@@ -73,6 +77,10 @@ class Store:
             raise ValueError("采集间隔不合法")
         if not name.strip():
             raise ValueError("请填写任务名称")
+        capture = dict(capture or {})
+        extras = capture.pop("_extras", None)
+        if extras is not None and len(extras) != len(rows):
+            raise ValueError("相似评论与采集结果不匹配")
         added = updated = 0
         copies = Counter()
         with self.connect() as db:
@@ -93,7 +101,7 @@ class Store:
                     (ident, name, kind, url, selector, freq, time.time() + 60 * freq),
                 )
             received = {}
-            for r in rows:
+            for index, r in enumerate(rows):
                 text = r["text"]
                 tag = r["key"]
                 if tag is None:
@@ -113,7 +121,7 @@ class Store:
                 ).fetchone()
                 e = LABELS.index(r["emotion"]) if r["emotion"] in LABELS else sentiment(text)
                 if not prev:
-                    db.execute(
+                    inserted = db.execute(
                         """INSERT INTO comments(src,external,text,at,first_seen,likes,parent,topic,emotion)
                        VALUES (?,?,?,?,?,?,?,?,?)""",
                         (ident, tag, text, r["at"], stamp, r["like"], r["parent"], r["topic"], e),
@@ -136,8 +144,18 @@ class Store:
                         (text, text, r["like"], r["at"], r["topic"], e, r["parent"], prev["id"]),
                     )
                     updated += 1
+                if extras is not None:
+                    cid = prev["id"] if prev else inserted.lastrowid
+                    evidence = extras[index]
+                    if evidence:
+                        db.execute(
+                            "INSERT OR REPLACE INTO similar VALUES(?,?,?)",
+                            (cid, 1 + len(evidence), json.dumps(evidence, ensure_ascii=False)),
+                        )
+                    else:
+                        db.execute("DELETE FROM similar WHERE comment_id=?", (cid,))
             msg = f"新增 {added} 条，更新 {updated} 条"
-            if kind == "网页":
+            if kind == "网页" or extras is not None:
                 keys = [
                     r["id"]
                     for r in db.execute("SELECT id,external FROM comments WHERE src=?", (ident,))
@@ -145,7 +163,7 @@ class Store:
                 ]
                 info = {
                     "at": stamp,
-                    **(capture or {}),
+                    **capture,
                     "ids": keys,
                     "count": len(keys),
                     "replies": sum(received.values()),
@@ -154,10 +172,12 @@ class Store:
                 }
                 db.execute("INSERT OR REPLACE INTO captures VALUES(?,?)", (ident, json.dumps(info)))
                 msg = f"采集 {len(keys)} 条，" + msg
+                if "sample" in info:
+                    msg += f"，另合并 {info['sample']['merged']} 条相似评论"
             db.execute("INSERT INTO logs VALUES(?,?,?)", (ident, msg, stamp))
         return {"id": ident, "message": msg, "added": added, "updated": updated}
 
-    def load_file(self, path, name="", url="", selector=""):
+    def load_file(self, path, name="", url="", selector="", sampling=None):
         p = Path(path)
         if p.stat().st_size > 8 * 1024**2:
             raise ValueError("文件不得超过 8 MiB")
@@ -165,12 +185,13 @@ class Store:
         if ext not in ["html", "json", "csv"]:
             raise ValueError("支持 CSV、JSON 和 HTML 文件")
         kind = "B 站评论" if url else "文件导入"
+        items = read_payload(p.read_bytes(), ext, selector)
+        capture = None
+        if sampling is not None:
+            items, capture = sample(items, *options(sampling))
+            kind = "抽样导入"
         return self.ingest(
-            read_payload(p.read_bytes(), ext, selector),
-            name or p.stem,
-            url or str(p.resolve()),
-            kind,
-            selector,
+            items, name or p.stem, url or str(p.resolve()), kind, selector, capture=capture
         )
 
     def mutate(self, action, ids, value=None):
@@ -192,20 +213,29 @@ class Store:
             else:
                 raise ValueError("不支持该操作")
 
-    def refresh(self, ident):
+    def refresh(self, ident, sampling=None):
         with self.connect() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=? AND type='网页'", (ident,)).fetchone()
             previous = db.execute("SELECT info FROM captures WHERE task=?", (ident,)).fetchone()
         if not task:
             raise ValueError("请选择网页任务")
         try:
-            thread = json.loads(previous[0]).get("thread") if previous else None
+            old = json.loads(previous[0]) if previous else {}
+            thread = old.get("thread")
+            settings = old.get("sample", {}) if sampling is None else sampling
+            limit, mode = options(settings)
+            expand = bool(thread) and settings.get("expand") is True
             if thread:
                 data, total = fetch_replies(task["url"], thread)
                 info = {"thread": thread, "total": total}
+                if expand:
+                    data, info["expansion"] = expand_pool(task["url"], thread, data)
             else:
                 data = fetch(task["url"], task["selector"])
                 info = {}
+            data, details = sample(data, limit, mode)
+            details["sample"]["expand"] = expand
+            info.update(details)
             return self.ingest(
                 data,
                 task["name"],
@@ -257,12 +287,15 @@ class Store:
                 task["minutes"] = task["freq"]
                 task["freq"] = f"每 {task['freq']} 分钟" if task["freq"] else "单次"
             logs = [dict(r) for r in db.execute("SELECT * FROM logs ORDER BY rowid DESC LIMIT 100")]
+            copies = dict(db.execute("SELECT comment_id,copies FROM similar"))
             records = db.execute("""SELECT id,src,text,at,first_seen,likes AS 'like',topic,parent,
                    external, coalesce(override,emotion) AS e,star,bin FROM comments ORDER BY id""").fetchall()
             state = {r[0]: json.loads(r[1]) for r in db.execute("SELECT * FROM state")}
         rows = []
         for record in records:
             r = dict(record)
+            r["copies"] = copies.get(r["id"], 1)
+            r["weight"] = weight(r["copies"])
             r["tokens"] = list(terms(r["text"]))
             r["reply"] = r["parent"] != "0"
             rows.append(r)
@@ -290,6 +323,11 @@ class Store:
             "reports": state.get("reports", []),
             "charts": state.get("charts", []),
         }
+
+    def similar(self, ident):
+        with self.connect() as db:
+            row = db.execute("SELECT evidence FROM similar WHERE comment_id=?", (ident,)).fetchone()
+            return json.loads(row[0]) if row else []
 
     def versions(self, ident):
         with self.connect() as db:

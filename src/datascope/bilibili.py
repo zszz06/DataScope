@@ -3,6 +3,8 @@
 import json
 import re
 import ssl
+import time
+from collections import deque
 from urllib.parse import urlsplit
 
 import httpx
@@ -95,19 +97,18 @@ def parse_replies(payload, thread):
     return list(rows.values()), total if type(total) is int and total >= 0 else None
 
 
-def fetch_replies(url, thread):
+def _request(url, endpoint, params):
     if opus_url(url) != url:
         raise ValueError("动态地址无效")
-    params = {"type": thread["type"], "oid": thread["oid"], "pn": 1, "ps": 20, "sort": 2}
     try:
         with httpx.stream(
             "GET",
-            API,
+            endpoint,
             params=params,
             timeout=15,
             follow_redirects=False,
             verify=ssl.create_default_context(),
-            headers={"User-Agent": "DataScopeDesktop/0.2", "Referer": url},
+            headers={"User-Agent": "DataScopeDesktop/0.3", "Referer": url},
         ) as response:
             response.raise_for_status()
             raw = bytearray()
@@ -118,4 +119,44 @@ def fetch_replies(url, thread):
         payload = json.loads(raw)
     except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ValueError("无法读取 B 站公开评论，请检查网络或稍后再试。") from exc
-    return parse_replies(payload, thread)
+    return payload
+
+
+def fetch_replies(url, thread):
+    params = {"type": thread["type"], "oid": thread["oid"], "pn": 1, "ps": 20, "sort": 2}
+    return parse_replies(_request(url, API, params), thread)
+
+
+def expand_pool(url, thread, rows):
+    """Round-robin across available public root threads with a per-run page budget."""
+    roots = [r["id"] for r in rows if r["parent"] == "0"]
+    queue = deque((root, 1) for root in roots)
+    seen = {str(r["id"]): r for r in rows}
+    pages = 0
+    started = time.monotonic()
+    while queue and pages < 12 and time.monotonic() - started < 30:
+        root, pn = queue.popleft()
+        params = {"type": thread["type"], "oid": thread["oid"], "root": root, "pn": pn, "ps": 20}
+        time.sleep(0.6)
+        try:
+            payload = _request(url, API + "/reply", params)
+            if not isinstance(payload, dict) or payload.get("code") != 0:
+                raise ValueError("平台未返回公开回复")
+            data = payload.get("data") or {}
+            pages += 1
+            if not data.get("replies"):
+                continue
+            page = data.get("page") or {}
+            if page.get("num") != pn or any(
+                str(item.get("root")) != root for item in data["replies"]
+            ):
+                raise ValueError("回复分页与目标不符")
+            children, _ = parse_replies(payload, thread)
+        except ValueError as exc:
+            raise ValueError("展开楼中楼已停止，可取消展开后重新预览。" + str(exc)) from exc
+        before = len(seen)
+        for r in children:
+            seen.setdefault(str(r["id"]), r)
+        if pn * page.get("size", 20) < page.get("count", 0) and (pn == 1 or len(seen) > before):
+            queue.append((root, pn + 1))
+    return list(seen.values()), {"pages": pages, "limited": bool(queue), "roots": len(roots)}

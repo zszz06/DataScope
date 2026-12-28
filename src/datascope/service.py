@@ -9,8 +9,9 @@ from pathlib import Path
 
 import httpx
 
-from .bilibili import fetch_replies, opus_url
-from .sources import CST, fetch, normalize, now
+from .bilibili import expand_pool, fetch_replies, opus_url
+from .sampling import options, sample
+from .sources import CST, fetch, now
 from .store import Store
 
 EXAMPLES = [
@@ -103,7 +104,9 @@ class Service:
         canonical = opus_url(p["url"])
         url = canonical or p["url"]
         selector = "" if canonical else p["selector"].strip()
-        key = (self.store.path, url, selector)
+        limit, mode = options(p.get("sampling") or {})
+        expand = bool(canonical) and (p.get("sampling") or {}).get("expand") is True
+        key = (self.store.path, url, selector, limit, mode, expand)
         if p.get("ticket"):
             cached = self.preview
             if (
@@ -122,14 +125,15 @@ class Service:
                     raise ValueError("请通过桌面客户端打开动态链接")
                 rows, total = fetch_replies(url, thread)
                 info = {"thread": thread, "total": total}
+                if expand:
+                    rows, info["expansion"] = expand_pool(url, thread, rows)
             else:
-                rows = [r for r in fetch(url, selector) if normalize(r)]
+                rows = fetch(url, selector)
                 info = {}
             info["at"] = now()
-        if not rows:
-            raise ValueError("未匹配到正文，请检查选择器及网页是否含静态文本。")
-        if len(rows) > 20000:
-            raise ValueError("匹配超过 20,000 条，请缩小采集范围。")
+            rows, details = sample(rows, limit, mode)
+            details["sample"]["expand"] = expand
+            info.update(details)
         if p.get("preview"):
             ticket = uuid.uuid4().hex
             self.preview = (key, ticket, time.monotonic() + 300, rows, info)
@@ -137,6 +141,7 @@ class Service:
                 "ticket": ticket,
                 "count": len(rows),
                 "total": info.get("total"),
+                "sample": info["sample"],
                 "examples": [r["text"][:180] for r in rows[:5]],
             }
         name = p.get("name", "").strip() or info.get("thread", {}).get("title") or url[:60]
@@ -178,16 +183,22 @@ class Service:
             return True
         if op == "import":
             return db.load_file(
-                p["path"], p.get("name", ""), p.get("url", ""), p.get("selector", "")
+                p["path"],
+                p.get("name", ""),
+                p.get("url", ""),
+                p.get("selector", ""),
+                p.get("sampling"),
             )
         if op == "web":
             return self.collect(p)
         if op == "mutate":
             return db.mutate(p["action"], p["ids"], p.get("value"))
+        if op == "similar":
+            return db.similar(p["id"])
         if op == "versions":
             return db.versions(p["id"])
         if op == "refresh":
-            return db.refresh(p["id"])
+            return db.refresh(p["id"], p.get("sampling"))
         if op == "tick":
             due = db.due()
             for task in due:

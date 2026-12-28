@@ -53,7 +53,7 @@ function buildReport() {
     let t = topics(a),
         c = count(a, 'e', 4),
         name = src === -1 ? '评论风向分析' : s.tasks[src].name + ' · 风向分析';
-    let content = `# ${name}\n\nDataScope · 统计快照 · ${focusIds?'自选样本':day(1-range)+' 至 '+day(0)} · 共 ${N(a.length)} 条\n\n## 情感分布\n\n${c.map((n,i)=>emo[i]+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n## 主要讨论话题\n\n${t.map(([name,n])=>name+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n## 分话题原评\n\n${t.slice(0,4).map(([name,n,i])=>name+'\n'+reps(a.filter(r=>r.t===i)).slice(0,2).map(r=>'「'+r.text+'」').join('\n')).join('\n\n')}\n\n## 样本说明\n\n按当前样本评论条数计算，情感及话题来自本地算法或导入标签，结果供复核。`
+    let content = `# ${name}\n\nDataScope · 统计快照 · ${focusIds?'自选样本':day(1-range)+' 至 '+day(0)} · 共 ${N(a.length)} 条\n\n## 情感分布\n\n${c.map((n,i)=>emo[i]+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n## 主要讨论话题\n\n${t.map(([name,n])=>name+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n${weightedReport(a)}\n\n## 分话题原评\n\n${t.slice(0,4).map(([name,n,i])=>name+'\n'+reps(a.filter(r=>r.t===i)).slice(0,2).map(r=>'「'+r.text+'」').join('\n')).join('\n\n')}\n\n## 样本说明\n\n除加权风向外，按样本条数统计。情感及话题来自本地算法或导入标签，结果供复核。`
     s.reports.unshift({
         name,
         content

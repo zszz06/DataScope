@@ -133,7 +133,7 @@ async function detail(id) {
     let versions = await rpc('versions', {
         id
     })
-    modal('评论详情', `<div class="stack"><div class="flex">${cover(r.src)}<div class="grow"><b>${esc(s.tasks[r.src].name)}</b><small>${r.stamp}　·　${r.reply?'楼中楼':'一级评论'}　·　${r.like??'未知'} 赞</small></div>${badge(r.e)}</div>${parent?'<div class="box sub">上文　'+esc(parent.text)+'</div>':''}<p class="quote">${esc(r.text)}</p><div class="sub">主题　${subjects[r.t]||other}　·　编号 ${r.id}</div><div class="form"><label>人工校正情感${select('fix',emo,emo[r.e])}</label></div>${versions.length?'<details><summary>历史版本</summary>'+versions.map(v=>`<p class="sub">${v.at} · ${v.likes??'未知'} 赞<br>${esc(v.body)}</p>`).join('')+'</details>':''}<div class="between">${B(r.star?'取消星标':'添加星标','Star',`star(${id})`)}${B('保存校正','Check',`mutate('override',[${id}],$('fix').selectedIndex)`,'primary')}</div></div>`)
+    modal('评论详情', `<div class="stack"><div class="flex">${cover(r.src)}<div class="grow"><b>${esc(s.tasks[r.src].name)}</b><small>${r.stamp}　·　${r.reply?'楼中楼':'一级评论'}　·　${r.like??'未知'} 赞</small></div>${badge(r.e)}</div>${parent?'<div class="box sub">上文　'+esc(parent.text)+'</div>':r.reply?'<div class="sub">当前任务中没有可见的上文。</div>':''}<p class="quote">${esc(r.text)}</p><div class="sub">主题　${subjects[r.t]||other}　·　编号 ${r.id}　${supportBadge(r)}</div>${r.copies>1?`<details ontoggle="if(this.open)loadEvidence(${id})"><summary>查看另外 ${N(r.copies-1)} 条相似原评</summary><div class="stack" id="evidence"></div></details>`:''}<div class="form"><label>人工校正情感${select('fix',emo,emo[r.e])}</label></div>${versions.length?'<details><summary>历史版本</summary>'+versions.map(v=>`<p class="sub">${v.at} · ${v.likes??'未知'} 赞<br>${esc(v.body)}</p>`).join('')+'</details>':''}<div class="between">${B(r.star?'取消星标':'添加星标','Star',`star(${id})`)}${B('保存校正','Check',`mutate('override',[${id}],$('fix').selectedIndex)`,'primary')}</div></div>`)
 }
 
 function newTask(k = 2) {
@@ -147,13 +147,17 @@ function newTask(k = 2) {
             <br>必填列　评论 / text / message<br>可选列　时间、点赞、评论编号、情感、主题
         </p>
         <label class="file-only">本地 HTML 选择器（CSV、JSON 可忽略）<input id="selector" value=".comment .text"></label>
+        <label class="line file-only"><input id="fileSampling" type="checkbox">抽样导入并合并相似评论</label>
         <div class="form web-only">
             <label>网页地址<input id="sourceUrl" placeholder="粘贴 B 站动态链接或静态网页地址" oninput="resetWebPreview(true)"></label>
-            <p class="opus-note sub">自动读取 B 站动态的公开热评首页和随附回复。仅单次采样，实际条数取决于平台返回。</p>
+            <p class="opus-note sub">仅在热评首页及可读取的回复中抽样，不能代表完整评论区。</p>
             <div class="task-options">
                 <label>评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
                 <label>采集周期${select('freq',[[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']],0,'','采集周期')}</label>
             </div>
+        </div>
+        ${sampleControls()}
+        <div class="form web-only">
             <label class="line"><input type="checkbox" id="consent"><span id="consentHint">已确认该网页允许自动采集</span></label>
             ${B('预览采集结果','Eye','submitTask(true)')}
             <div id="webPreview" class="sub"></div>
@@ -196,6 +200,7 @@ function taskParams(preview) {
         url,
         selector: $(web ? 'webSelector' : 'selector').value.trim(),
         preview,
+        sampling: web || $('fileSampling').checked ? samplingParams() : undefined,
         ticket: web && !preview ? $('taskForm').dataset.ticket : undefined,
         freq: web && !bili ? +$('freq').value : 0
     }
@@ -220,7 +225,7 @@ async function submitTask(preview) {
     const warning = form.querySelector('.warn')
     if (preview) resetWebPreview()
     controls.forEach(el => el.disabled = true)
-    warning.textContent = web ? '正在读取网页和评论，请稍候…' : '处理中…'
+    warning.textContent = web ? (params.sampling?.expand && !params.ticket ? '正在读取热评及公开回复，可能需要约半分钟…' : '正在读取网页和评论，请稍候…') : '处理中…'
     const button = $('pop').querySelector('.actions .primary')
     const label = button.textContent
     button.textContent = preview ? '正在预览…' : '正在保存…'
@@ -232,7 +237,8 @@ async function submitTask(preview) {
             if (!form.isConnected || !$('pop').open) return
             form.dataset.ticket = res.ticket
             nextLabel = '保存 ' + N(res.count) + ' 条'
-            $('webPreview').innerHTML = `<b>实际获取 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
+            $('webPreview').innerHTML = `<b>采集样本 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
+                ${samplingSummary(res.sample,res.count)}
                 <div>预览前 ${res.examples.length} 条，5 分钟内可直接保存本批数据</div>
                 ${res.examples.map((x,i)=>`<p>${i+1}. ${esc(x)}</p>`).join('')}`
             $('webPreview').scrollIntoView({block:'nearest'})
@@ -242,7 +248,7 @@ async function submitTask(preview) {
         if (current) closePop()
         await sync()
         if (!current) return toast(res.message)
-        if (web) return showResults(res.id)
+        if (web || params.sampling) return showResults(res.id)
         go(1);
         modal('数据已保存', `<p>${esc(res.message)}</p><div class="actions">${B('查看数据','Database',`taskData(${res.id})`)}${B('查看评论洞察','MessagesSquare',`src=${res.id};focusIds=null;go(4)`,'primary')}</div>`)
     } catch (e) {
@@ -266,7 +272,7 @@ function taskInfo(id) {
     let t = s.tasks[id];
     modal('任务详情', `<div class="stack"><p class="mono">${esc(t.url)}</p><div>${statusBadge(t)}　${t.freq}　${t.type}</div><p>${esc(t.selector)}</p><input id="rename" value="${esc(t.name)}" maxlength="60">${B('保存名称','Check',`mutate('rename',[${id}],$('rename').value.trim())`)}${t.type==='网页'?B('立即更新','RefreshCw',`runTask(${id},true)`):''}</div>`)
 }
-async function runTask(id, once = false) {
+async function runTask(id, once = false, sampling) {
     let t = s.tasks[id];
     if (once || !t.minutes) {
         closePop();
@@ -277,7 +283,7 @@ async function runTask(id, once = false) {
         toast('正在更新…');
         try {
             let res = await rpc('refresh', {
-                id
+                id,sampling
             });
             toast(res.message)
             if (view===1 && tab===5 && resultId===id) {
@@ -351,5 +357,5 @@ function settings() {
     if (tab === 0) return h + panel('个性化', setting('应用主题', '更改整个工作区的配色', select('theme', ['浅色', '深色', '跟随系统'], config.theme, `preference('theme',this.value)`)) + setting('关闭窗口后最小化到托盘', '后台继续执行当前工作区网页任务', sw('tray'))) + panel('本地工作区', setting(esc(s.name), esc(s.path), B('管理工作区', 'FolderOpen', 'workspace()')))
     if (tab === 1) return h + panel('存储位置', setting('当前工作区', esc(s.path), B('迁移到新目录', 'HardDrive', `chooseFolder('move')`)) + setting('独立工作区', '支持打开备份副本，迁移时保留原库。', spaceButtons())) + panel('备份与恢复', setting('数据库备份', N(s.db.length) + ' 条评论 · 包含所有任务、分析报告和配置', B('创建快照', 'Save', `chooseFolder('backup')`)))
     if (tab === 2) return h + panel('可选 AI 服务', setting('启用 AI 图表推荐', '只发送用户主动提交的提示词。服务只返回图表类型。', sw('ai')) + `<div class="box">兼容 Chat Completions。通过系统环境变量设置 DATASCOPE_AI_URL（完整 HTTPS 接口）、DATASCOPE_AI_KEY、DATASCOPE_AI_MODEL 后重启应用。密钥不会保存到工作区。</div>` + B('进入 AI 助手', 'Sparkles', 'go(8)', 'link'))
-    return h + panel('DataScope 0.2.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
+    return h + panel('DataScope 0.3.0', `<div class="stack"><p>Python · PySide6 · SQLite · jieba · Lucide</p><p>自动分析结果仅供参考。载入的合成样例会明确标记为示例并写入当前库，建议使用独立工作区试用。</p>${B('使用说明','CircleHelp','help()')}${B('载入示例数据','CirclePlay','demo()')}</div>`)
 }
