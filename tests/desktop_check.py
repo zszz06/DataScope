@@ -78,6 +78,22 @@ SCRIPT = """
     await demo()
     const total=s.db.length
     if (total<100) throw Error("no sample")
+    go(4,3)
+    if (!document.querySelector('.term.noun')||!document.querySelector('.term.opinion')) throw Error('Cloud categories')
+    const cloudSample=[{cloudTerms:{稳定:'opinion',比赛:'noun'}},{cloudTerms:{不稳定:'opinion',比赛:'noun'}}]
+    if (keywords(cloudSample)[0].count!==2 || keywords(cloudSample,'opinion').length!==2) throw Error('Cloud counts')
+    document.querySelectorAll('.word-panels .seg button')[2].click()
+    if (document.querySelector('.term.noun')) throw Error('Cloud filter failed')
+    const chosen=keywords(scoped(),'opinion')[0]
+    editCloudIgnore()
+    $('cloudIgnore').value=chosen.word
+    await saveCloudIgnore()
+    if (keywords(scoped(),'opinion').some(t=>t.word===chosen.word)) throw Error('Cloud ignore failed')
+    editCloudIgnore()
+    $('cloudIgnore').value=''
+    await saveCloudIgnore()
+    document.querySelector('.cloud-rank').click()
+    if (view!==2 || rows().length!==chosen.count) throw Error('Cloud drilldown')
     go(2)
     choose(s.db[0].id,true)
     analyzeRows()

@@ -24,6 +24,7 @@ function moreFilter() {
 }
 
 function fchange(k, v) {
+    if (k==='q') df.cloudWord=false
     df[k] = v;
     sel.clear();
     df.p = 0;
@@ -31,7 +32,7 @@ function fchange(k, v) {
 }
 
 function rows() {
-    return s.db.filter(r => (tab === 2 ? r.bin : !tab && !r.bin || tab === 1 && !r.bin && r.star) && (!df.ids || df.ids.has(r.id)) && (df.span === 0 || r.d === null || r.d > -df.span) && (df.src < 0 || r.src === df.src) && (df.e < 0 || r.e === df.e) && (df.t < 0 || r.t === df.t) && r.text.toLowerCase().includes(df.q.trim().toLowerCase())).sort((a, b) => df.sort === '点赞最高' ? b.like - a.like : (((b.d ?? -99999) - (a.d ?? -99999)) * 1e6 + (b.h - a.h) * 1e4 + b.stamp.localeCompare(a.stamp)) * (df.sort === '最新发表' ? 1 : -1))
+    return s.db.filter(r => (tab === 2 ? r.bin : !tab && !r.bin || tab === 1 && !r.bin && r.star) && (!df.ids || df.ids.has(r.id)) && (df.span === 0 || r.d === null || r.d > -df.span) && (df.src < 0 || r.src === df.src) && (df.e < 0 || r.e === df.e) && (df.t < 0 || r.t === df.t) && (df.cloudWord ? Object.hasOwn(r.cloudTerms,df.q) : r.text.toLowerCase().includes(df.q.trim().toLowerCase()))).sort((a, b) => df.sort === '点赞最高' ? b.like - a.like : (((b.d ?? -99999) - (a.d ?? -99999)) * 1e6 + (b.h - a.h) * 1e4 + b.stamp.localeCompare(a.stamp)) * (df.sort === '最新发表' ? 1 : -1))
 }
 
 function drawTable() {

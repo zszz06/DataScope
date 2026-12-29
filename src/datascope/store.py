@@ -13,6 +13,7 @@ from .analysis import LABELS, analyze, sentiment, terms
 from .bilibili import collect_bili, expand_pool, fetch_replies
 from .sampling import options, sample, strata, weight
 from .sources import CST, fetch, normalize, now, read_payload
+from .wordcloud import cloud_terms
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, name TEXT, type TEXT, url TEXT, selector TEXT,
@@ -303,6 +304,7 @@ class Store:
             r["copies"] = copies.get(r["id"], 1)
             r["weight"] = weight(r["copies"])
             r["tokens"] = list(terms(r["text"]))
+            r["cloudTerms"] = dict(cloud_terms(r["text"])) if not r["bin"] else {}
             r["reply"] = r["parent"] != "0"
             rows.append(r)
         labels = analyze([r for r in rows if not r["bin"]])
@@ -326,6 +328,7 @@ class Store:
             "logs": logs,
             "labels": labels,
             "date": ref.isoformat(),
+            "cloudIgnore": state.get("cloudIgnore", []),
             "reports": state.get("reports", []),
             "charts": state.get("charts", []),
         }

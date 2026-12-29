@@ -7,7 +7,7 @@ function preview(a, type) {
     if (!a.length) return empty('暂无数据');
     if (type === chartTypes[1]) return ring(a);
     if (type === chartTypes[2]) return bars(topics(a), 'topicDetails');
-    if (type === chartTypes[3]) return cloud(a);
+    if (type === chartTypes[3]) return cloud(a)+cloudLegend();
     return chart(dayLabels(n), [
         ['全部评论', series(a, () => 1, n), col[0]],
         ['正面评论', series(a, r => +(r.e === 0), n), col[1]]

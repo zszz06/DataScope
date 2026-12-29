@@ -55,7 +55,8 @@ new QWebChannel(qt.webChannelTransport, async channel => {
         else p.resolve(o.result)
     })
     await sync();
-    if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
+    if (bridge.openCloud && s) go(4,3)
+    else if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
     window.smokeReady = true
     setInterval(async () => {
         if (s && !pending.size && await rpc('tick')) {
@@ -506,6 +507,7 @@ function resetWorkspaceView() {
     aiMsg=aiType=chartName=''
     selectedReport=resultId=-1
     topic=opinion=-1
+    cloudMode="all"
     resetData()
 }
 async function chooseFolder(mode) {

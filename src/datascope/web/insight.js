@@ -49,22 +49,106 @@ function reps(a) {
     return list
 }
 
-function keywords(a) {
-    let pool = new Map();
-    for (let r of a)
-        for (let w of new Set(r.tokens)) pool.set(w, (pool.get(w) || 0) + 1);
-    return [...pool].sort((a, b) => b[1] - a[1]).slice(0, 36).map(([k, v], i) => [k, v, i])
+let cloudMode = 'all'
+const cloudLabels = {all:'综合',noun:'话题名词',opinion:'评价词'}
+
+function keywords(a, mode='all') {
+    const ignored=new Set(s.cloudIgnore||[])
+    const pool=new Map()
+    for(const r of a) {
+        for(const [word,kind] of Object.entries(r.cloudTerms||{})) {
+            if(ignored.has(word) || (mode!=='all' && kind!==mode)) continue
+            if(!pool.has(word)) pool.set(word,{word,kind,count:0})
+            pool.get(word).count++
+        }
+    }
+    const sorted=[...pool.values()].sort((x,y)=>y.count-x.count || x.word.localeCompare(y.word,'zh'))
+    // Prefer recurring words, keeping small samples useful. Reserve room for each class.
+    const repeated=sorted.filter(t=>t.count>1)
+    const candidates=repeated.length>=12?repeated:sorted
+    if(mode!=='all') return candidates.slice(0,32)
+    const selected=new Set()
+    for(const kind of ['noun','opinion']) {
+        for(const item of candidates.filter(t=>t.kind===kind).slice(0,10)) selected.add(item)
+    }
+    for(const item of candidates) {
+        if(selected.size>=32) break
+        selected.add(item)
+    }
+    return candidates.filter(t=>selected.has(t))
 }
 
-function keywordPick(w) {
-    drill();
-    df.q = w;
+function keywordPick(word) {
+    const rangeIds=new Set(scoped().map(r=>r.id))
+    go(2)
+    df.ids=rangeIds
+    df.q=word
+    df.cloudWord=true
     render()
 }
 
-function cloud(a) {
-    let k = keywords(a);
-    return k.length ? `<div class="cloud">${k.slice().sort((a,b)=>a[2]%7-b[2]%7).map(([w,n,i])=>`<button class="ghost" onclick="keywordPick('${w}')" style="font-size:${13+Math.round(31*n/k[0][1])}px;color:${col[i%6]};font-weight:600" data-tip="${n} 条">${w}</button>`).join('')}</div>` : empty('没有命中分词结果')
+function cloudLegend() {
+    return `<div class="cloud-legend">${dot('var(--accent)')}话题名词 ${dot('var(--purple)')}评价词</div>`
+}
+
+function cloud(a, words=keywords(a)) {
+    if(!words.length) return empty('当前范围没有符合条件的词，可扩大样本或调整忽略词')
+    const ctx=document.createElement('canvas').getContext('2d')
+    const boxes=[], labels=[]
+    const top=words[0].count
+    const min=words[words.length-1].count
+    const family=getComputedStyle(document.body).fontFamily
+    // Position large terms first. Measure each label in the actual UI font.
+    for(const {word,kind,count} of words) {
+        const size=top===min ? (words.length<8?44:28) : 23+Math.round(39*(count-min)/(top-min))
+        const weight=count===top?700:600
+        ctx.font=`${weight} ${size}px ${family}`
+        const width=ctx.measureText(word).width
+        const fontSize=Math.min(size,Math.floor(570*size/Math.max(1,width)))
+        const w=width*fontSize/size+14,h=fontSize*1.38+3
+        for(let step=0;step<1600;step++) {
+            const theta=step*2.399963
+            const radius=Math.sqrt(step)*5.8
+            const x=Math.round(310+Math.cos(theta)*radius*1.65)
+            const y=Math.round(185+Math.sin(theta)*radius)
+            if(x<w/2 || x>620-w/2 || y<h/2 || y>370-h/2) continue
+            if(boxes.some(b=>Math.abs(x-b.x)*2 < w+b.w && Math.abs(y-b.y)*2 < h+b.h)) continue
+            boxes.push({x,y,w,h})
+            const tip=esc(word)+' · '+cloudLabels[kind]+' · '+N(count)+' 条评论'
+            labels.push(`<text role="button" tabindex="0" class="term ${kind}" data-tip="${tip}" aria-label="${tip}" onclick="keywordPick(this.textContent)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();keywordPick(this.textContent)}" x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" font-size="${fontSize}" font-weight="${weight}">${esc(word)}</text>`)
+            break
+        }
+    }
+    return `<div class="cloud"><svg viewBox="0 0 620 370" role="group" aria-label="关键词云">${labels.join('')}</svg></div>`
+}
+
+function editCloudIgnore() {
+    modal('词云忽略词',`<div class="form">
+        <p class="sub">自动过滤疑问词、语气词、表情代码和常见空泛用词。可在下方补充当前工作区要忽略的词，其他分析和原文不受影响。</p>
+        <label>自定义忽略词<textarea rows="5" id="cloudIgnore" placeholder="用空格、逗号或换行分隔">${esc((s.cloudIgnore||[]).join(' '))}</textarea></label>
+        <div class="between"><small>按完整词匹配，清空并保存即可恢复默认。</small>${B('清空','','$(\'cloudIgnore\').value=\'\'','link')}</div>
+        <div class="warn" role="status"></div>
+    </div>`+actions('保存并更新','saveCloudIgnore()'))
+}
+
+async function saveCloudIgnore() {
+    const values=$('cloudIgnore').value.toLowerCase().split(/[\s,，、;；]+/).filter(Boolean)
+    const value=[...new Set(values)]
+    await rpc('save',{key:'cloudIgnore',value})
+    s.cloudIgnore=value
+    closePop()
+    render()
+}
+
+function cloudPanel(a) {
+    const words=keywords(a,cloudMode)
+    const modes=Object.entries(cloudLabels).map(([key,label])=>B(label,'',`cloudMode='${key}';render()`,cloudMode===key?'ghost on':'ghost',`aria-pressed="${key===cloudMode}"`)).join('')
+    const controls=`<div class="seg">${modes}</div>`
+    const chart=cloud(a,words)+`<div class="cloud-foot">${cloudLegend()}${B('忽略词'+(s.cloudIgnore?.length?' ('+s.cloudIgnore.length+')':''),'SlidersHorizontal','editCloudIgnore()','link')}</div>
+        <small>字号表示提到该词的评论数。同一条评论重复提及只计一次。点击词语查看原文。</small>`
+    const bars=words.slice(0,10).map(({word,kind,count})=>`<button class="cloud-rank ghost ${kind}" onclick="keywordPick(this.dataset.word)" data-word="${esc(word)}" data-tip="${esc(word)} · ${cloudLabels[kind]} · ${N(count)} 条">
+        <span class="ellipsis">${esc(word)}</span><i><b style="width:${100*count/words[0].count}%"></b></i><span>${N(count)}</span></button>`).join('')
+    return `<div class="cols word-panels">${panel('关键词云',chart,controls)}${panel('提及评论数',bars||empty('暂无匹配词'),pill(N(a.length)+' 条样本'))}</div>`
 }
 
 function insight() {
@@ -81,7 +165,7 @@ function insight() {
             [-1, '全部情感'], ...emo.map((e, i) => [i, e])
         ], opinion, 'opinion=+this.value;render()'))) + `<small>按主题与情感分组，优先选取 TF-IDF 典型原评，筛选后无候选时取组内首条有效文本。展示条数不代表实际占比。</small>`
     }
-    if (tab === 3) return title + `<div class="cols">${panel('关键词云',cloud(a)+'<small>使用 jieba 分词，点击关键词进入数据中心。</small>')}${panel('包含关键词的评论数',keywords(a).slice(0,10).map(([w,n])=>`<div class="row click" onclick="keywordPick('${w}')"><span class="grow">${w}</span>${N(n)} ${I('ChevronRight',14)}</div>`).join('')||empty('暂无匹配词'))}</div>`
+    if (tab === 3) return title + cloudPanel(a)
     let groups = new Map();
     a.forEach(r => {
         let k = r.text.trim();

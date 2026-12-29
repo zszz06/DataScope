@@ -44,6 +44,10 @@ class Bridge(QObject):
     def openResults(self):
         return self.window.open_results
 
+    @Property(bool, constant=True)
+    def openCloud(self):
+        return self.window.open_cloud
+
     @Slot(int, str, str)
     def request(self, num, op, raw):
         p = json.loads(raw)
@@ -132,9 +136,10 @@ class Bridge(QObject):
 
 
 class Window(QWebEngineView):
-    def __init__(self, service, open_results=False):
+    def __init__(self, service, open_results=False, open_cloud=False):
         super().__init__()
         self.open_results = open_results
+        self.open_cloud = open_cloud
         self.errors = []
         self.setWindowTitle("DataScope · 评论分析工作台")
         self.resize(1310, 855)
@@ -178,6 +183,7 @@ def main():
     parser.add_argument("--home", type=Path)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--results", action="store_true")
+    parser.add_argument("--cloud", action="store_true")
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("DataScope")
@@ -186,7 +192,7 @@ def main():
     )
     try:
         service = Service(base)
-        window = Window(service, args.results)
+        window = Window(service, args.results, args.cloud)
     except Exception as err:
         QMessageBox.critical(None, "DataScope", str(err))
         return 1

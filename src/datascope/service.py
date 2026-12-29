@@ -314,6 +314,15 @@ class Service:
                 except Exception:
                     continue  # the failure is logged in SQLite
             return len(due)
+        if op == "save" and p["key"] == "cloudIgnore":
+            words = p.get("value")
+            if (
+                not isinstance(words, list)
+                or len(words) > 500
+                or any(not isinstance(w, str) or not 1 <= len(w.strip()) <= 32 for w in words)
+            ):
+                raise ValueError("最多可忽略 500 个词，每个词限 32 个字符。")
+            return db.save("cloudIgnore", list(dict.fromkeys(w.strip().lower() for w in words)))
         if op == "save" and p["key"] in ("charts", "reports"):
             return db.save(p["key"], p["value"])
         if op == "ai" and self.config["ai"]:
