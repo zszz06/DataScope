@@ -173,7 +173,12 @@ class Store:
                 db.execute("INSERT OR REPLACE INTO captures VALUES(?,?)", (ident, json.dumps(info)))
                 msg = f"采集 {len(keys)} 条，" + msg
                 if "sample" in info:
-                    msg += f"，另合并 {info['sample']['merged']} 条相似评论"
+                    stats = info["sample"]
+                    msg += f"，另合并 {stats['merged']} 条相似评论"
+                    if stats.get("limit"):
+                        msg += f"，目标 {stats['limit']} 条，去重后可选 {stats['unique']} 组"
+                    if stats.get("rootPct") is not None:
+                        msg += f"，一级 {stats['selectedRoots']} 条，楼中楼 {stats['selectedReplies']} 条"
             db.execute("INSERT INTO logs VALUES(?,?,?)", (ident, msg, stamp))
         return {"id": ident, "message": msg, "added": added, "updated": updated}
 

@@ -133,7 +133,7 @@ def test_expand_choice_reused_on_refresh(monkeypatch, tmp_path):
     s = Service(tmp_path)
     main = [{"id": "1", "parent": "0", "text": "原评"}]
 
-    def expand(url, thread, rows):
+    def expand(url, thread, rows, *, budget):
         return [*rows, {"id": "2", "parent": "1", "text": "公开回复"}], {"pages": 1}
 
     for mod in ("service", "store"):

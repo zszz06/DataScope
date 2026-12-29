@@ -20,7 +20,7 @@ VIEW = "https://api.bilibili.com/x/web-interface/view"
 SHORT = "https://b23.tv/"
 BV = r"BV1[0-9A-Za-z]{9}"
 AV = r"av[1-9][0-9]{0,18}"
-AGENT = "DataScopeDesktop/0.6"
+AGENT = "DataScopeDesktop/0.7"
 
 
 def bili_url(value):
@@ -153,18 +153,32 @@ def thread_info(html):
     raise ValueError("未能识别此动态的评论区。请检查链接或改用评论文件。")
 
 
-def parse_replies(payload, thread):
+def root_sections(data):
+    """Merge separate public sections, keeping the ordinary list first."""
+    items = list(data.get("replies") or [])
+    for field in ("top_replies", "hots"):
+        if isinstance(data.get(field), list):
+            items.extend(data[field])
+    upper = data.get("upper")
+    if isinstance(upper, dict) and isinstance(upper.get("top"), dict) and upper["top"].get("rpid"):
+        items.append(upper["top"])
+    top = data.get("top")
+    if isinstance(top, dict):
+        items.extend(r for r in top.values() if isinstance(r, dict) and r.get("rpid"))
+    return items
+
+
+def parse_replies(payload, thread, *, children=False, allow_empty=False):
     if not isinstance(payload, dict) or payload.get("code") != 0:
         raise ValueError("B 站暂未开放本次请求，请稍后再试或导入评论文件。")
     data = payload.get("data")
-    if (
-        not isinstance(data, dict)
-        or not isinstance(data.get("replies"), list)
-        or not data["replies"]
-    ):
+    if not isinstance(data, dict):
+        raise ValueError("本次没有返回公开评论，未写入数据。")
+    items = data.get("replies") if children else root_sections(data)
+    if not items:
         raise ValueError("本次没有返回公开评论，未写入数据。")
     rows = {}
-    for item in extract_json(data["replies"]):
+    for item in extract_json(items):
         if str(item.get("oid")) != thread["oid"] or item.get("type") != thread["type"]:
             raise ValueError("返回内容与目标评论区不匹配，已取消保存。")
         key = str(item.get("rpid_str") or item.get("rpid") or "")
@@ -173,7 +187,7 @@ def parse_replies(payload, thread):
             continue
         message = html_text.unescape(message)
         body = re.sub(r"(?:回复\s*)?@[^\s:：]+\s*[:：]?", " ", message).strip()
-        if body:
+        if body and key not in rows:
             rows[key] = {
                 "id": key,
                 "text": body,
@@ -181,7 +195,9 @@ def parse_replies(payload, thread):
                 "like": item.get("like"),
                 "parent": str(item.get("parent") or item.get("root") or "0"),
             }
-    if not rows:
+            if rows[key]["parent"] == "0" and type(item.get("rcount")) is int:
+                rows[key]["replyCount"] = item["rcount"]
+    if not rows and not allow_empty:
         raise ValueError("没有可保存的评论正文")
     total = (data.get("page") or {}).get("acount")
     return list(rows.values()), total if type(total) is int and total >= 0 else None
@@ -217,14 +233,14 @@ def fetch_replies(url, thread):
     return parse_replies(_request(url, API, params), thread)
 
 
-def expand_pool(url, thread, rows):
+def expand_pool(url, thread, rows, *, budget=12):
     """Round-robin across available public root threads with a per-run page budget."""
-    roots = [r["id"] for r in rows if r["parent"] == "0"]
+    roots = [r["id"] for r in rows if r["parent"] == "0" and r.get("replyCount") != 0]
     queue = deque((root, 1) for root in roots)
     seen = {str(r["id"]): r for r in rows}
     pages = 0
     started = time.monotonic()
-    while queue and pages < 12 and time.monotonic() - started < 30:
+    while queue and pages < budget and time.monotonic() - started < max(30, 2 * budget):
         root, pn = queue.popleft()
         params = {"type": thread["type"], "oid": thread["oid"], "root": root, "pn": pn, "ps": 20}
         time.sleep(0.6)
@@ -241,25 +257,34 @@ def expand_pool(url, thread, rows):
                 str(item.get("root")) != root for item in data["replies"]
             ):
                 raise ValueError("回复分页与目标不符")
-            children, _ = parse_replies(payload, thread)
+            children, _ = parse_replies(payload, thread, children=True, allow_empty=True)
         except ValueError as exc:
             raise ValueError("展开楼中楼已停止，可取消展开后重新预览。" + str(exc)) from exc
         before = len(seen)
         for r in children:
             seen.setdefault(str(r["id"]), r)
-        if pn * page.get("size", 20) < page.get("count", 0) and (pn == 1 or len(seen) > before):
+        if pn * (page.get("size") or 20) < (page.get("count") or 0) and (
+            pn == 1 or len(seen) > before
+        ):
             queue.append((root, pn + 1))
     return list(seen.values()), {"pages": pages, "limited": bool(queue), "roots": len(roots)}
 
 
-def widen_roots(url, thread, rows):
-    """Continue the hot list and try the public chronological and alternate rankings."""
+def page_budget(limit, baseline):
+    # Scale only for an explicit large request. Always bound time and page count.
+    return min(60, max(baseline, ((limit or 0) + 19) // 20 + 2))
+
+
+def widen_roots(url, thread, rows, *, budget=10):
+    """Use independent page histories so a shared hot item cannot stop another sort."""
     known = {str(r["id"]): r for r in rows}
     queue = deque([(0, 1), (2, 2), (1, 1)])
-    pages = 0
+    pages = 1
+    empty = repeated = 0
     started = time.monotonic()
-    roots = sum(r["parent"] == "0" for r in rows)
-    while queue and pages < 9 and time.monotonic() - started < 22:
+    initial = {r["id"] for r in rows if r["parent"] == "0"}
+    visited = {0: set(), 1: set(), 2: initial.copy()}
+    while queue and pages < budget and time.monotonic() - started < max(22, 2 * budget):
         order, pn = queue.popleft()
         time.sleep(0.6)
         payload = _request(
@@ -272,23 +297,32 @@ def widen_roots(url, thread, rows):
         data = payload.get("data") or {}
         pages += 1
         if not data.get("replies"):
+            empty += 1
             continue
         page = data.get("page") or {}
         if page.get("num", pn) != pn:
+            repeated += 1
             continue
-        more, _ = parse_replies(payload, thread)
-        added = 0
-        for r in more:
-            if r["id"] not in known:
-                known[r["id"]] = r
-                added += int(r["parent"] == "0")
-        if (added or pn == 1) and pn * page.get("size", 20) < page.get("count", 0):
+        more, _ = parse_replies(payload, thread, allow_empty=True)
+        if not more:
+            empty += 1
+            continue
+        for row in more:
+            known.setdefault(row["id"], row)
+        ids = {r["id"] for r in more if r["parent"] == "0"}
+        if not ids - visited[order]:
+            repeated += 1
+            continue
+        visited[order].update(ids)
+        if pn * (page.get("size") or 20) < (page.get("count") or 0):
             queue.append((order, pn + 1))
     return list(known.values()), {
-        "pages": pages + 1,
+        "pages": pages,
         "limited": bool(queue),
-        "initial": roots,
+        "initial": len(initial),
         "online": sum(r["parent"] == "0" for r in known.values()),
+        "emptyPages": empty,
+        "repeatPages": repeated,
     }
 
 
@@ -328,9 +362,13 @@ def collect_bili(url, thread, settings, fetch, expand_replies):
     rows, total = fetch(url, thread)
     info = {"thread": thread, "total": total}
     if settings.get("widen"):
-        rows, info["rootScan"] = widen_roots(url, thread, rows)
+        rows, info["rootScan"] = widen_roots(
+            url, thread, rows, budget=page_budget(settings.get("limit"), 10)
+        )
     if settings.get("expand") and settings.get("rootPct") != 100:
-        rows, info["expansion"] = expand_replies(url, thread, rows)
+        rows, info["expansion"] = expand_replies(
+            url, thread, rows, budget=page_budget(settings.get("limit"), 12)
+        )
     if settings.get("supplement"):
         rows, info["localRoots"] = supplement_roots(rows, settings["supplement"], thread)
     return rows, info

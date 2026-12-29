@@ -65,7 +65,7 @@ function resultView(t) {
     const controls = B('任务列表','PanelLeft','go(1)') +
         (t.type==='网页' ? B('再次采集','RefreshCw',`runTask(${t.id},true)`,'','id="runAgain"') : '') +
         (a.length ? B('分析本次样本','ChartColumnBig',`analyzeResult(${t.id})`,'primary') : '')
-    const notice = web ? ((c.rootScan?`一级评论已查 ${c.rootScan.pages} 页，可见 ${c.rootScan.online} 条。 `:'')+
+    const notice = web ? (scanSummary(c.rootScan)+
         (c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
         `读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。仅在可见候选中抽样，不能代表全部评论。` :
         '未额外展开楼中楼，仅代表可见候选。')) : t.type==='网页' ? '仅从本次网页匹配到的非空正文中取样。' : '本批样本来自导入文件。'
@@ -95,7 +95,7 @@ function resultView(t) {
         <div class="workspace-path"><span class="ellipsis" title="${esc(s.path)}">${esc(s.path)}</span>${B('打开文件夹','FolderOpen',`rpc('openFolder')`,'link')}</div>
         <div class="result-stats">${metrics}</div>
         <div class="sample-summary">${samplingSummary(c.sample,c.count)}
-            ${t.type==='网页'?B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link'):''}</div>
+            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
         <div class="sub">${notice}${a.length!==c.count?` 当前可见 ${N(a.length)} 条，已排除移入回收站或删除的记录。`:''}</div>
         ${log?.msg.startsWith('采集失败')?`<p class="warn">${esc(log.msg)}，保留上次结果。</p>`:''}</section>` +
         panel(web?'评论原文 · 按点赞排序':'采集原文',(list||empty('没有可见的记录'))+pages,
@@ -123,7 +123,7 @@ function ratioControls(sample,allowReplies) {
                 <input aria-label="一级评论百分比" type="range" min="0" max="100" id="share" value="${pct}" oninput="$('rootPct').value=this.value;ratioChanged()">
                 <label>楼中楼 %<input id="replyPct" type="number" min="0" max="100" step="1" value="${100-pct}" oninput="ratioChanged(true)"></label>
             </div>
-            <label class="line">候选不足时 ${select('fillQuota',[[0,'保持比例，减少总数'],[1,'用另一类补足数量']],sample.fill?1:0,'samplingChanged()','候选不足时')}</label>
+            <label class="line">候选不足时 ${select('fillQuota',[[1,'数量优先，用另一层补足'],[0,'比例优先，减少总数']],sample.fill===false?0:1,'samplingChanged()','候选不足时')}</label>
         </div>
     </div>` + (allowReplies?`<div class="root-options">
         <div class="tools"><label class="line"><input type="checkbox" id="widenRoots" ${sample.widen===false?'':'checked'} onchange="samplingChanged()">扩展一级评论</label>
@@ -162,6 +162,7 @@ function ratioChanged(fromReply=false) {
 function ratioHint() {
     const n=Number($('sampleSize').value), pct=Number($('rootPct').value)
     const roots=Math.round(n*pct/100)
+    $('fillQuota').disabled=pct===0 || pct===100
     if ($('sampleExpand')) {
         $('sampleExpand').disabled=$('stratify').checked && pct===100
         $('widenRoots').disabled=$('stratify').checked && pct===0
@@ -189,13 +190,39 @@ function samplingParams() {
         supplement:bili && pct!==0 ? $('rootFile').dataset.path : ''}
 }
 
-function quotaSummary(sample) {
-    if(sample.rootPct==null) return ''
-    const x=sample
-    const changed=x.selectedRoots!==x.targetRoots||x.selectedReplies!==x.targetReplies
-    return `<div class="quota-line">一级 ${x.rootPct}% · 楼中楼 ${100-x.rootPct}%　可选 ${x.availableRoots} / ${x.availableReplies}　目标 ${x.targetRoots} / ${x.targetReplies}　<b>实际 ${x.selectedRoots} / ${x.selectedReplies}</b></div>
-    ${changed?`<small>部分层级候选不足。${x.fill&&x.rootPct>0&&x.rootPct<100?'已允许另一类补足，实际比例可能变化。':'已按可用数量缩减样本，配额按整数取整。'}</small>`:''}`
+function fillCapacity(x) {
+    if (!x || x.fill || !(x.rootPct>0 && x.rootPct<100)) return 0
+    const cap=Math.min(x.limit??x.unique, x.availableRoots+x.availableReplies)
+    return cap>x.selectedRoots+x.selectedReplies ? cap : 0
 }
+
+function quotaSummary(x) {
+    if(x.rootPct==null) return ''
+    const n=x.selectedRoots+x.selectedReplies
+    const actual=n ? +(100*x.selectedRoots/n).toFixed(1) : 0
+    const cap=fillCapacity(x)
+    const mixed=x.rootPct>0 && x.rootPct<100
+    let reason=''
+    if(cap) reason=`按比例缩减到 ${N(n)} 条。改用数量优先，本批最多可选 ${N(cap)} 条。`
+    else if(mixed && x.fill && (x.selectedRoots>x.targetRoots || x.selectedReplies>x.targetReplies))
+        reason='已用另一层补足，样本比例发生变化。'
+    else if (mixed && x.fill && x.limit>n) reason='两层可用候选均已用完。'
+    else if (!mixed && x.limit>n) reason='仅采指定层级，不从另一层补足。'
+    return `<div class="quota-line">目标一级 ${x.rootPct}% · 楼中楼 ${100-x.rootPct}%　${mixed?(x.fill?'数量优先':'比例优先'):'单层采集'}</div>
+        <div class="quota-detail">一级可选 ${N(x.availableRoots)} / 目标 ${N(x.targetRoots)}　楼中楼可选 ${N(x.availableReplies)} / 目标 ${N(x.targetReplies)}
+        <br><b>实际一级 ${N(x.selectedRoots)} 条（${actual}%） · 楼中楼 ${N(x.selectedReplies)} 条（${+(100-actual).toFixed(1)}%）</b></div>
+        ${reason?`<div>${reason}</div>`:''}`
+}
+
+function scanSummary(scan) {
+    if (!scan) return ''
+    const notes=[]
+    if(scan.emptyPages) notes.push(`${scan.emptyPages} 页为空`)
+    if(scan.repeatPages) notes.push(`${scan.repeatPages} 页重复或页码不符`)
+    if(scan.limited) notes.push('已达读取上限')
+    return `一级评论已查 ${scan.pages} 页${notes.length?'（'+notes.join('，')+'）':''}，可见 ${scan.online} 条。 `
+}
+
 function samplingSummary(sample, count) {
     if (!sample) return ''
     const {raw, unique, limit, mode, merged} = sample
@@ -204,14 +231,15 @@ function samplingSummary(sample, count) {
         <b>${title}</b>　候选 ${N(raw)} 条 → 去重后 ${N(unique)} 组 → 选中 ${N(count)} 组
         ${merged ? '　·　选中组另含 '+N(merged)+' 条相似原评' : ''}
         ${quotaSummary(sample)}
-        ${sample.rootPct==null&&limit>count?`<div class="warn">可用样本不足，距目标还差 ${N(limit-count)} 条。仅保存实际选中的评论。</div>`:''}
+        ${limit>count?`<div class="quota-note">距目标还差 ${N(limit-count)} 条。仅保存实际选中的评论。</div>`:''}
     </div>`
 }
 
-function adjustSample(id) {
+function adjustSample(id, preferCount=false) {
     const task = s.tasks[id]
     modal('调整采样', `<div class="form"><b>${esc(task.name)}</b>
-        ${sampleControls(task.capture.sample,!!task.capture.thread)}
+        ${sampleControls(preferCount?{...task.capture.sample,fill:true}:task.capture.sample,!!task.capture.thread)}
+        ${preferCount?'<div class="quota-note">已选择数量优先。重新采集时会尽量补足，实际比例和可见数量可能变化。</div>':''}
         <p class="sub">重新读取当前来源并抽样，历史记录仍保留在任务全部数据中。随机抽样只覆盖本次来源实际返回的评论。</p>
         <div class="warn"></div></div>${actions('重新采集',`resample(${id})`)}`)
     ratioHint()

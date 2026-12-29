@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -78,6 +79,18 @@ def suggest(prompt, options):
     return choice
 
 
+@dataclass
+class Preview:
+    source: tuple
+    choice: tuple
+    ticket: str
+    expires: float
+    candidates: list
+    metadata: dict
+    rows: list
+    info: dict
+
+
 class Service:
     def __init__(self, base):
         self.base = Path(base)
@@ -127,28 +140,28 @@ class Service:
         settings = p.get("sampling") or {}
         limit, mode = options(settings)
         pct, fill = strata(settings)
-        key = (
+        source_key = (
             self.store.path,
             url,
             selector,
-            limit,
-            mode,
-            pct,
-            fill,
             settings.get("expand"),
             settings.get("widen"),
             settings.get("supplement"),
         )
+        choice = (limit, mode, pct, fill)
+        cached = self.preview
         if p.get("ticket"):
-            cached = self.preview
             if (
                 not cached
-                or cached[0] != key
-                or cached[1] != p["ticket"]
-                or time.monotonic() > cached[2]
+                or cached.source != source_key
+                or cached.ticket != p["ticket"]
+                or time.monotonic() > cached.expires
+                or (not p.get("preview") and choice != cached.choice)
             ):
                 raise ValueError("预览已过期，请重新预览。")
-            rows, info = cached[3:]
+            candidates, metadata = cached.candidates, cached.metadata
+            rows, info = cached.rows, cached.info
+            expires = cached.expires
         else:
             self.preview = None
             if canonical:
@@ -164,7 +177,11 @@ class Service:
                 rows = fetch(url, selector)
                 info = {}
             info["at"] = now()
-            rows, details = sample(rows, limit, mode, root_pct=pct, fill=fill)
+            candidates, metadata = rows, info
+            expires = time.monotonic() + 300
+        if not p.get("ticket") or p.get("preview"):
+            info = metadata.copy()
+            rows, details = sample(candidates, limit, mode, root_pct=pct, fill=fill)
             if canonical:
                 details["sample"].update(
                     {k: settings.get(k) for k in ("expand", "widen", "supplement")}
@@ -172,13 +189,17 @@ class Service:
             info.update(details)
         if p.get("preview"):
             ticket = uuid.uuid4().hex
-            self.preview = (key, ticket, time.monotonic() + 300, rows, info)
+            self.preview = Preview(
+                source_key, choice, ticket, expires, candidates, metadata, rows, info
+            )
             return {
                 "ticket": ticket,
                 "count": len(rows),
                 "total": info.get("total"),
                 "thread": info.get("thread"),
                 "sample": info["sample"],
+                "rootScan": info.get("rootScan"),
+                "reused": bool(p.get("ticket")),
                 "examples": [r["text"][:180] for r in rows[:5]],
             }
         source = info.get("thread", {})
@@ -202,6 +223,8 @@ class Service:
 
     def call(self, op, p):
         db = self.store
+        if self.preview and time.monotonic() > self.preview.expires:
+            self.preview = None
         if op == "settings":
             self.config.update({k: p[k] for k in ["theme", "tray", "ai"] if k in p})
             self.preferences()

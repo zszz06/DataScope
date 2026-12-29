@@ -55,11 +55,17 @@ SCRIPT = """
         if (!isBiliSource() || $('consent').checked || $('webSelector').offsetWidth || !$('rootPct').offsetWidth || sourceIdentity(value)!=='video:BV1AbcDef123') throw Error('Video input')
         $('consent').checked=true
         const sample=taskParams(true).sampling
-        if (sample.rootPct!==50 || sample.mode!=='random' || !sample.expand || !sample.widen) throw Error('Video settings')
+        if (!sample.fill || sample.rootPct!==50 || sample.mode!=='random' || !sample.expand || !sample.widen) throw Error('Video settings')
     }
     $('sourceUrl').value = 'https://www.bilibili.com/opus/123456'
     $('sourceUrl').dispatchEvent(new Event('input'))
     if ($('webSelector').offsetWidth || $('freq').offsetWidth) throw Error('Static controls shown')
+    $('sampleSize').value='1001'
+    $('rootPct').value='70'
+    ratioChanged()
+    if (samplingParams().limit!==1001 || !$('ratioText').innerText.includes('701')) throw Error('Lost quantity')
+    const oldSample={limit:100, rootPct:70,fill:false,availableRoots:3,availableReplies:62,targetRoots:70,targetReplies:30,selectedRoots:3,selectedReplies:1}
+    if (fillCapacity(oldSample)!==65 || !quotaSummary(oldSample).includes('65')) throw Error('Capacity')
     $('sampleSize').value='10'
     $('rootPct').value='30'
     ratioChanged()

@@ -222,7 +222,8 @@ function newTask(k = 2, group = null) {
         ${sampleControls()}
         <div class="form web-only">
             <label class="line"><input type="checkbox" id="consent"><span id="consentHint">已确认该网页允许自动采集</span></label>
-            ${B('预览采集结果','Eye','submitTask(true)')}
+            <div class="tools">${B('预览采集结果','Eye','submitTask(true)')}
+            <button id="reusePool" type="button" onclick="submitTask(true,true)" hidden>用本批候选重新抽样</button></div>
             <div id="webPreview" class="sub"></div>
         </div>
         <div class="warn" role="status"></div>
@@ -239,6 +240,8 @@ function resetWebPreview(urlChanged = false) {
     $('webPreview').textContent = ''
     const form = $('taskForm')
     delete form.dataset.ticket
+    if (urlChanged) delete form.dataset.pool
+    updatePoolButton()
     form.querySelector('.warn').textContent = ''
     $('pop').querySelector('.actions .primary').textContent = $('mode').value==='2' ? '开始采集' : '选择文件并导入'
     if (urlChanged) {
@@ -293,17 +296,40 @@ function taskError(message) {
     $('taskForm').querySelector('.warn').scrollIntoView({block:'nearest'})
 }
 
-async function submitTask(preview) {
+function poolScope() {
+    if(!isBiliSource()) return ''
+    const split=$('stratify').checked
+    const pct=split?Number($('rootPct').value):null
+    return JSON.stringify([$('sourceUrl').value.trim(),pct!==0 && $('widenRoots').checked,
+        pct!==100 && $('sampleExpand').checked,pct!==0 ? $('rootFile').dataset.path : ''])
+}
+
+function updatePoolButton() {
+    const data=$('taskForm').dataset
+    $('reusePool').hidden=!data.pool || data.scope!==poolScope()
+}
+
+function previewByCount() {
+    $('fillQuota').value='1'
+    samplingChanged()
+    return submitTask(true,true)
+}
+
+async function submitTask(preview, reuse=false) {
     const web = $('mode').value === '2'
     let params
     try { params = taskParams(preview) }
     catch (e) { return taskError(e.message) }
     const form = $('taskForm')
+    if(reuse) {
+        if(!form.dataset.pool || form.dataset.scope!==poolScope()) return taskError('来源已变化，请重新预览。')
+        params.ticket=form.dataset.pool
+    }
     const controls = $$('#pop button, #pop input, #pop select')
     const warning = form.querySelector('.warn')
     if (preview) resetWebPreview()
     controls.forEach(el => el.disabled = true)
-    warning.textContent = web ? ((params.sampling?.expand || params.sampling?.widen) && !params.ticket ? '正在分层读取一级评论及公开回复，请稍候…' : '正在读取网页和评论，请稍候…') : '处理中…'
+    warning.textContent = reuse ? '正在从本批候选重新抽样…' : web ? ((params.sampling?.expand || params.sampling?.widen) && !params.ticket ? '正在分层读取一级评论及公开回复，请稍候…' : '正在读取网页和评论，请稍候…') : '处理中…'
     const button = $('pop').querySelector('.actions .primary')
     const label = button.textContent
     button.textContent = preview ? '正在预览…' : '正在保存…'
@@ -314,13 +340,18 @@ async function submitTask(preview) {
         if (preview) {
             if (!form.isConnected || !$('pop').open) return
             form.dataset.ticket = res.ticket
+            form.dataset.pool = res.thread ? res.ticket : ''
+            form.dataset.scope = poolScope()
+            updatePoolButton()
             nextLabel = '保存 ' + N(res.count) + ' 条'
             const video=res.thread?.bvid
             if(video) suggestTaskGroup(video)
             $('webPreview').innerHTML = `${video?`<div class="quota-line"><b>B 站视频 · ${esc(video)}</b><br>${esc(res.thread.title)}</div>`:''}
                 <b>采集样本 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
                 ${samplingSummary(res.sample,res.count)}
-                <div>预览前 ${res.examples.length} 条，5 分钟内可直接保存本批数据</div>
+                <div>${scanSummary(res.rootScan)}${res.reused?'已复用本批候选，未重新联网。':''}</div>
+                ${res.thread && fillCapacity(res.sample)?B('用本批候选补至 '+N(fillCapacity(res.sample))+' 条','','previewByCount()','link'):''}
+                <div>预览前 ${res.examples.length} 条，首次读取后 5 分钟内可保存</div>
                 ${res.examples.map((x,i)=>`<p>${i+1}. ${esc(x)}</p>`).join('')}`
             $('webPreview').scrollIntoView({block:'nearest'})
             return
@@ -336,6 +367,7 @@ async function submitTask(preview) {
         if (!form.isConnected || !$('pop').open) throw e
         if (e.message !== 'cancel') {
             if (params.ticket) {
+                delete form.dataset.pool
                 resetWebPreview()
                 nextLabel = '开始采集'
             }

@@ -1506,3 +1506,8 @@ body.mini {
 #taskForm { grid-template-columns:minmax(0,1fr) }
 .sample-controls { min-width:0; grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
 .root-options { min-width:0 }
+
+#reusePool[hidden] { display:none }
+.quota-note { color:var(--ink); font-weight:600; margin-top:4px }
+.quota-detail { color:var(--dim) }
+.sample-summary .stack { flex-shrink:0; gap:4px }
