@@ -66,7 +66,7 @@ function resultView(t) {
         (t.type==='网页' ? B('再次采集','RefreshCw',`runTask(${t.id},true)`,'','id="runAgain"') : '') +
         (a.length ? B('分析本次样本','ChartColumnBig',`analyzeResult(${t.id})`,'primary') : '')
     const notice = web ? (scanSummary(c.rootScan)+
-        (c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
+        (c.videoPage?`本次视频页另补一级 ${c.videoPage.roots} 条、回复 ${c.videoPage.replies} 条。 `:'')+(c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
         `读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。仅在可见候选中抽样，不能代表全部评论。` :
         '未额外展开楼中楼，仅代表可见候选。')) : t.type==='网页' ? '仅从本次网页匹配到的非空正文中取样。' : '本批样本来自导入文件。'
     const metrics = stat('实际采集',N(c.count),`新增 ${N(c.added)} · 更新 ${N(c.updated)}`) +
@@ -93,10 +93,12 @@ function resultView(t) {
         <small class="ellipsis" title="${esc(t.url)}">${c.thread?.bvid?'B 站视频 · '+esc(c.thread.title)+'　·　':''}${esc(t.url)}</small></div>
         <span class="sub">上次成功　${date}</span></div>
         <div class="workspace-path"><span class="ellipsis" title="${esc(s.path)}">${esc(s.path)}</span>${B('打开文件夹','FolderOpen',`rpc('openFolder')`,'link')}</div>
+        ${t.type==='网页'?`<div class="tools monitor-row">${B('长线监测','Radio',`monitorDialog(${t.id})`,'link','id="monitor"')}<small>${esc(nextRun(t))}</small></div>`:''}
         <div class="result-stats">${metrics}</div>
         <div class="sample-summary">${samplingSummary(c.sample,c.count)}
-            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
+            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${c.thread?.bvid && c.sample?.rootPct!==0?B('从视频页补充','MessagesSquare',`runTask(${t.id},true,null,true)`,'link','id="pageRead"'):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
         <div class="sub">${notice}${a.length!==c.count?` 当前可见 ${N(a.length)} 条，已排除移入回收站或删除的记录。`:''}</div>
+        ${c.thread?.bvid && c.sample?.availableRoots<c.sample?.targetRoots?`<div class="quota-note">一级候选还差 ${N(c.sample.targetRoots-c.sample.availableRoots)} 条。游客可见范围有限，平台总数包含楼中楼。可点“从视频页补充”，登录后滚动加载更多评论，仅用于本次抽样。</div>`:''}
         ${log?.msg.startsWith('采集失败')?`<p class="warn">${esc(log.msg)}，保留上次结果。</p>`:''}</section>` +
         panel(web?'评论原文 · 按点赞排序':'采集原文',(list||empty('没有可见的记录'))+pages,
             `<div class="tools">${options.length>1?filter:''}${B('任务全部数据','ArrowRight',`taskData(${t.id})`,'link')}</div>`,'sample-list')
@@ -220,6 +222,7 @@ function scanSummary(scan) {
     if(scan.emptyPages) notes.push(`${scan.emptyPages} 页为空`)
     if(scan.repeatPages) notes.push(`${scan.repeatPages} 页重复或页码不符`)
     if(scan.limited) notes.push('已达读取上限')
+    if(scan.checks) notes.push(`首页 ${scan.initial} 条，后续新增 ${scan.online-scan.initial} 条`)
     return `一级评论已查 ${scan.pages} 页${notes.length?'（'+notes.join('，')+'）':''}，可见 ${scan.online} 条。 `
 }
 
@@ -277,4 +280,36 @@ async function loadEvidence(id) {
         }
     }
     more()
+}
+
+const periods = [[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']]
+
+function nextRun(t) {
+    if (!t.minutes) return '未开启定时采集'
+    if (t.paused) return '监控已暂停'
+    const next = t.due*1000
+    return t.freq+' · '+(next<=Date.now()?'等待执行':'下次 '+new Date(next).toLocaleString('zh-CN',{hour12:false}))
+}
+
+function monitorDialog(id) {
+    const t = s.tasks[id]
+    const runs = s.observations.filter(r=>r.task===id)
+    const history = runs.map((r,i)=>{
+        const prev = runs.slice(i+1).find(x=>!x.error)
+        const delta = r.total!=null && prev?.total!=null ? r.total-prev.total : null
+        const total = r.total==null?'—':N(r.total)+(delta==null?'':` (${delta>0?'+':''}${delta})`)
+        return `<tr><td>${esc(r.at.slice(0,19).replace('T',' '))}<small>${esc(r.origin)}${r.missed?' · 错过 '+r.missed+' 轮':''}</small></td>`+
+            (r.error?`<td colspan="3" class="warn">采集失败 · ${esc(r.error)}</td>`:
+            `<td>${total}</td><td>${r.roots} / ${r.replies}</td><td>${r.added} / ${r.updated}</td>`)+`</tr>`
+    }).join('')
+    modal('长线监测', `<div class="stack">
+        <b>${esc(t.name)}</b>
+        <div class="tools">${statusBadge(t)}<span>${esc(nextRun(t))}</span>
+        ${t.minutes?B(t.paused?'恢复':'暂停',t.paused?'Play':'Pause',`runTask(${id})`,'link'):''}</div>
+        <label>采集周期　${select('interval',periods,t.minutes,'','采集周期')}</label>
+        <small>仅在应用运行且当前工作区打开时执行，可最小化到托盘。错过多个周期后补查一次。保存周期后重新计时。${t.capture.thread?'定时采集使用游客可见范围，不复用网页登录。':''}</small>
+        <h3>运行对比</h3>
+        ${history?`<div class="scroll"><table><thead><tr><th>时间 / 方式</th><th>平台总数 (变化)</th><th>一级 / 回复</th><th>新增 / 更新</th></tr></thead><tbody>${history}</tbody></table></div>`:'<small>下次运行后显示对比，旧记录请在任务时间线查看。</small>'}
+        <small>显示工作区最近 100 次运行中本任务的记录。平台总数与上次成功对比，新增指首次入库，随机抽样可能抽中历史评论。</small>
+    </div>${actions('保存周期',`mutate('interval',[${id}],+$('interval').value)`)}`,true)
 }

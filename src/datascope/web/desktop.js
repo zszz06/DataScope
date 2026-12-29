@@ -58,12 +58,16 @@ new QWebChannel(qt.webChannelTransport, async channel => {
     if (bridge.openCloud && s) go(4,3)
     else if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
     window.smokeReady = true
-    setInterval(async () => {
-        if (s && !pending.size && await rpc('tick')) {
-            await sync();
-            toast('监控已运行，详见运行记录')
+    bridge.monitored.connect(async () => {
+        const dialog=$('interval')
+        const before=dialog?.value
+        await sync()
+        if(dialog && $('pop').open && $('interval')===dialog && s?.tasks[resultId]) {
+            monitorDialog(resultId)
+            $('interval').value=before
         }
-    }, 60000)
+        toast('监控已运行，详见长线监测记录')
+    })
 })
 
 function checkViews() {
@@ -214,10 +218,10 @@ function newTask(k = 2, group = null) {
         <label class="line file-only"><input id="fileSampling" type="checkbox">抽样导入并合并相似评论</label>
         <div class="form web-only">
             <label>网页地址或 BV 号<input id="sourceUrl" placeholder="输入 BV 号，或粘贴 B 站视频、动态及静态网页链接" oninput="resetWebPreview(true)"></label>
-            <p class="opus-note sub">可分层抽取一级评论和楼中楼。视频各分 P 共用同一评论区。</p>
+            <p class="opus-note sub">可分层抽取一级评论和楼中楼。定时监测仅在应用运行且本工作区打开时生效。</p>
             <div class="task-options">
-                <label>评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
-                <label>采集周期${select('freq',[[0,'单次采集'],[30,'每 30 分钟'],[60,'每小时'],[360,'每 6 小时'],[1440,'每天']],0,'','采集周期')}</label>
+                <label class="static-only">评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
+                <label>采集周期${select('freq',periods,0,"$('consent').checked=false",'采集周期')}</label>
             </div>
         </div>
         ${sampleControls()}
@@ -247,13 +251,14 @@ function resetWebPreview(urlChanged = false) {
     $('pop').querySelector('.actions .primary').textContent = $('mode').value==='2' ? '开始采集' : '选择文件并导入'
     if (urlChanged) {
         suggestTaskGroup()
+        $('freq').value='0'
         $('consent').checked = false
         if ($('rootFile')?.dataset.path) setRootsFile()
         let host = ''
         try { host = new URL($('sourceUrl').value.trim()).hostname } catch {}
         const value=$('sourceUrl').value.trim()
         form.dataset.bili = String(/^(bv|av)/i.test(value) || /(^|\.)(bilibili\.com|b23\.tv)\.?$/i.test(host))
-        $('consentHint').textContent = form.dataset.bili==='true' ? '我了解本次仅在公开可见范围内采样' : '已确认该网页允许自动采集'
+        $('consentHint').textContent = form.dataset.bili==='true' ? '已确认允许按所选周期采集，仅在游客可见范围内采样' : '已确认该网页允许自动采集'
     }
 }
 
@@ -284,7 +289,7 @@ function taskParams(preview) {
         forceNew: $('forceNew').checked,
         sampling: web || $('fileSampling').checked ? samplingParams() : undefined,
         ticket: web && !preview ? $('taskForm').dataset.ticket : undefined,
-        freq: web && !bili ? +$('freq').value : 0
+        freq: web ? +$('freq').value : 0
     }
 }
 
@@ -387,7 +392,7 @@ function taskInfo(id) {
     let t = s.tasks[id];
     modal('任务详情', `<div class="stack"><p class="mono">${esc(t.url)}</p><div>${statusBadge(t)}　${t.freq}　${t.type}</div><p>${esc(t.selector)}</p><input id="rename" value="${esc(t.name)}" maxlength="60">${B('保存名称','Check',`mutate('rename',[${id}],$('rename').value.trim())`)}${t.type==='网页'?B('立即更新','RefreshCw',`runTask(${id},true)`):''}</div>`)
 }
-async function runTask(id, once = false, sampling) {
+async function runTask(id, once = false, sampling, fromPage = false) {
     let t = s.tasks[id];
     if (once || !t.minutes) {
         closePop();
@@ -397,7 +402,8 @@ async function runTask(id, once = false, sampling) {
         }
         toast('正在更新…');
         try {
-            let res = await rpc('refresh', {
+            if ($('pageRead')) $('pageRead').disabled=true
+            let res = await rpc(fromPage?'pageRefresh':'refresh', {
                 id,sampling
             });
             toast(res.message)
@@ -405,6 +411,8 @@ async function runTask(id, once = false, sampling) {
                 resultFilter = '全部'
                 resultPage = 0
             }
+        } catch(e) {
+            if(e.message!=='cancel') throw e
         } finally {
             await sync()
         }

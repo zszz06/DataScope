@@ -211,9 +211,7 @@ class Service:
             "网页",
             url,
             selector,
-            lambda db: db.ingest(
-                rows, name, url, "网页", selector, 0 if canonical else p["freq"], capture=info
-            ),
+            lambda db: db.ingest(rows, name, url, "网页", selector, p.get("freq", 0), capture=info),
             force_new=p.get("forceNew", False),
             group=group,
             active=self.store.folder,
@@ -307,13 +305,7 @@ class Service:
         if op == "refresh":
             return db.refresh(p["id"], p.get("sampling"))
         if op == "tick":
-            due = db.due()
-            for task in due:
-                try:
-                    db.refresh(task)
-                except Exception:
-                    continue  # the failure is logged in SQLite
-            return len(due)
+            return db.run_due()
         if op == "save" and p["key"] == "cloudIgnore":
             words = p.get("value")
             if (

@@ -7,9 +7,27 @@ from unittest.mock import patch
 
 from datascope.app import QApplication, QTimer, Window
 from datascope.service import Service
+from datascope.video_reader import READ
 
 SCRIPT = """
 (async () => {
+    const fixture=document.createElement('bili-comments')
+    document.body.append(fixture)
+    const feed=fixture.attachShadow({mode:'open'})
+    feed.innerHTML='<div id="contents"><bili-comment-thread-renderer>一级</bili-comment-thread-renderer></div>'
+    const root=feed.querySelector('bili-comment-thread-renderer')
+    root.data={rpid_str:'999999999999999999',type:1,oid:88,content:{message:'一级'},member:{mid:1}}
+    root.attachShadow({mode:'open'}).innerHTML='<bili-comment-replies-renderer></bili-comment-replies-renderer>'
+    const replies=root.shadowRoot.firstElementChild.attachShadow({mode:'open'})
+    replies.innerHTML='<bili-comment-reply-renderer>回复</bili-comment-reply-renderer>'
+    replies.firstElementChild.data={rpid_str:'22',root_str:root.data.rpid_str,type:1,oid:88,content:{message:'回复'}}
+    const readPage=()=>__READ__
+    const out=JSON.parse(readPage())
+    if(out.length!==1 || out[0].rpid_str!==root.data.rpid_str || out[0].member || out[0].replies.length!==1)
+        throw Error('Video page extraction')
+    feed.insertBefore(Object.assign(document.createElement('div'),{id:'limit-mask',innerText:'登录'}),feed.firstChild)
+    if(readPage()!=='login') throw Error('Login limit')
+    fixture.remove()
     go(1)
     newTask(0)
     const dialog = $('pop'), mode = $('mode'), name = $('tname')
@@ -59,7 +77,10 @@ SCRIPT = """
     }
     $('sourceUrl').value = 'https://www.bilibili.com/opus/123456'
     $('sourceUrl').dispatchEvent(new Event('input'))
-    if ($('webSelector').offsetWidth || $('freq').offsetWidth) throw Error('Static controls shown')
+    if ($('webSelector').offsetWidth || !$('freq').offsetWidth || $('freq').value!=='0') throw Error('Scheduled capture controls')
+    $('freq').value=30
+    $('consent').checked=true
+    if (taskParams(true).freq!==30) throw Error('Bili interval')
     $('sampleSize').value='1001'
     $('rootPct').value='70'
     ratioChanged()
@@ -128,6 +149,13 @@ SCRIPT = """
         throw Error('Unsafe or missing preview')
     await submitTask(false)
     if (view!==1 || tab!==5 || $$('.sample-row').length!==2) throw Error('Missing collection results')
+    $('monitor').click()
+    if (!$('interval') || !$('pop').innerText.includes('运行对比')) throw Error('Monitor UI')
+    await mutate('interval',[resultId],60)
+    if(s.tasks[resultId].minutes!==60)throw Error('Monitor setting')
+    await runTask(resultId)
+    if(!s.tasks[resultId].paused) throw Error('Monitor pause')
+    await mutate('interval',[resultId],0)
     const task=s.tasks[resultId]
     if (task.capture.sample.merged!==3 || task.capture.count!==2 || task.capture.sample.limit!==5)
         throw Error('Sample count')
@@ -207,7 +235,7 @@ def main():
 
         def start(ok):
             if ok:
-                w.page().runJavaScript(SCRIPT)
+                w.page().runJavaScript(SCRIPT.replace("__READ__", READ.strip()))
                 poll()
             else:
                 QTimer.singleShot(300, ready)

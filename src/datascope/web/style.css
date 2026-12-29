@@ -1431,7 +1431,7 @@ body.mini {
     font-size: 14px
 }
 .sample-likes { display: inline-flex; align-items: center; gap: 6px }
-#taskForm[data-bili="true"] .task-options,
+#taskForm[data-bili="true"] .static-only,
 #taskForm:not([data-bili="true"]) .opus-note { display: none }
 #webPreview:not(:empty) { padding: 10px 12px; background: var(--soft); border-radius: 6px }
 #webPreview p { margin-top: 5px }
@@ -1513,3 +1513,6 @@ body.mini {
 .quota-note { color:var(--ink); font-weight:600; margin-top:4px }
 .quota-detail { color:var(--dim) }
 .sample-summary .stack { flex-shrink:0; gap:4px }
+
+.monitor-row { margin-top: 6px; flex-wrap: wrap }
+#taskForm[data-bili="true"] .task-options { grid-template-columns: 1fr }

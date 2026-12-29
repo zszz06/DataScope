@@ -20,7 +20,11 @@ VIEW = "https://api.bilibili.com/x/web-interface/view"
 SHORT = "https://b23.tv/"
 BV = r"BV1[0-9A-Za-z]{9}"
 AV = r"av[1-9][0-9]{0,18}"
-AGENT = "DataScopeDesktop/0.7"
+AGENT = "DataScopeDesktop/0.9"
+
+
+class AccessDenied(ValueError):
+    """Stop scheduled reads when the platform requests verification or denies access."""
 
 
 def bili_url(value):
@@ -170,7 +174,7 @@ def root_sections(data):
 
 def parse_replies(payload, thread, *, children=False, allow_empty=False):
     if not isinstance(payload, dict) or payload.get("code") != 0:
-        raise ValueError("B 站暂未开放本次请求，请稍后再试或导入评论文件。")
+        raise AccessDenied("B 站暂未开放本次请求，请稍后再试或导入评论文件。")
     data = payload.get("data")
     if not isinstance(data, dict):
         raise ValueError("本次没有返回公开评论，未写入数据。")
@@ -193,7 +197,9 @@ def parse_replies(payload, thread, *, children=False, allow_empty=False):
                 "text": body,
                 "time": item.get("ctime"),
                 "like": item.get("like"),
-                "parent": str(item.get("parent") or item.get("root") or "0"),
+                "parent": str(item["parent"])
+                if str(item.get("parent") or 0) != "0"
+                else str(item.get("root") or 0),
             }
             if rows[key]["parent"] == "0" and type(item.get("rcount")) is int:
                 rows[key]["replyCount"] = item["rcount"]
@@ -216,6 +222,8 @@ def _request(url, endpoint, params):
             verify=ssl.create_default_context(),
             headers={"User-Agent": AGENT, "Referer": url},
         ) as response:
+            if response.status_code in (401, 403, 412, 429):
+                raise AccessDenied("B 站限制访问，请稍后手动检查。")
             response.raise_for_status()
             raw = bytearray()
             for chunk in response.iter_bytes(65536):
@@ -247,7 +255,7 @@ def expand_pool(url, thread, rows, *, budget=12):
         try:
             payload = _request(url, API + "/reply", params)
             if not isinstance(payload, dict) or payload.get("code") != 0:
-                raise ValueError("平台未返回公开回复")
+                raise AccessDenied("平台未返回公开回复，已停止展开。")
             data = payload.get("data") or {}
             pages += 1
             if not data.get("replies"):
@@ -258,6 +266,8 @@ def expand_pool(url, thread, rows, *, budget=12):
             ):
                 raise ValueError("回复分页与目标不符")
             children, _ = parse_replies(payload, thread, children=True, allow_empty=True)
+        except AccessDenied:
+            raise
         except ValueError as exc:
             raise ValueError("展开楼中楼已停止，可取消展开后重新预览。" + str(exc)) from exc
         before = len(seen)
@@ -281,6 +291,7 @@ def widen_roots(url, thread, rows, *, budget=10):
     queue = deque([(0, 1), (2, 2), (1, 1)])
     pages = 1
     empty = repeated = 0
+    counts = []
     started = time.monotonic()
     initial = {r["id"] for r in rows if r["parent"] == "0"}
     visited = {0: set(), 1: set(), 2: initial.copy()}
@@ -293,9 +304,10 @@ def widen_roots(url, thread, rows, *, budget=10):
             {"type": thread["type"], "oid": thread["oid"], "pn": pn, "ps": 20, "sort": order},
         )
         if not isinstance(payload, dict) or payload.get("code") != 0:
-            raise ValueError("平台停止提供更多一级评论。请关闭扩展一级评论后重试。")
+            raise AccessDenied("平台停止提供更多一级评论，请稍后手动检查。")
         data = payload.get("data") or {}
         pages += 1
+        counts.append({"sort": order, "pn": pn, "new": 0})
         if not data.get("replies"):
             empty += 1
             continue
@@ -307,6 +319,7 @@ def widen_roots(url, thread, rows, *, budget=10):
         if not more:
             empty += 1
             continue
+        counts[-1]["new"] = sum(r["parent"] == "0" and r["id"] not in known for r in more)
         for row in more:
             known.setdefault(row["id"], row)
         ids = {r["id"] for r in more if r["parent"] == "0"}
@@ -314,7 +327,10 @@ def widen_roots(url, thread, rows, *, budget=10):
             repeated += 1
             continue
         visited[order].update(ids)
-        if pn * (page.get("size") or 20) < (page.get("count") or 0):
+        size = page.get("size") or 20
+        count = page.get("count") or page.get("acount")
+        has_next = pn * size < count if count else len(data["replies"]) >= size
+        if has_next:
             queue.append((order, pn + 1))
     return list(known.values()), {
         "pages": pages,
@@ -323,6 +339,7 @@ def widen_roots(url, thread, rows, *, budget=10):
         "online": sum(r["parent"] == "0" for r in known.values()),
         "emptyPages": empty,
         "repeatPages": repeated,
+        "checks": counts,
     }
 
 
@@ -354,7 +371,7 @@ def supplement_roots(rows, path, thread):
     return [*rows, *extra], len(extra)
 
 
-def collect_bili(url, thread, settings, fetch, expand_replies):
+def collect_bili(url, thread, settings, fetch, expand_replies, *, page_rows=None):
     if url.startswith(VIDEO) and (
         thread.get("type") != 1 or thread.get("bvid") != url.removeprefix(VIDEO)
     ):
@@ -369,6 +386,12 @@ def collect_bili(url, thread, settings, fetch, expand_replies):
         rows, info["expansion"] = expand_replies(
             url, thread, rows, budget=page_budget(settings.get("limit"), 12)
         )
+    if page_rows:
+        seen = {r["id"] for r in rows}
+        extra = [r for r in page_rows if r["id"] not in seen]
+        roots = sum(r["parent"] == "0" for r in extra)
+        info["videoPage"] = {"roots": roots, "replies": len(extra) - roots}
+        rows = [*rows, *extra]
     if settings.get("supplement"):
         rows, info["localRoots"] = supplement_roots(rows, settings["supplement"], thread)
     return rows, info

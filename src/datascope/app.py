@@ -18,6 +18,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from datascope.opus_reader import OpusReader
+from datascope.video_reader import VideoReader
 
 WEB = Path(__file__).parent / "web"
 
@@ -33,12 +34,27 @@ class Page(QWebEnginePage):
 
 class Bridge(QObject):
     answer = Signal(int, str)
+    monitored = Signal(int)
 
     def __init__(self, window, service):
         super().__init__(window)
         self.window = window
         self.service = service
         self.executor = ThreadPoolExecutor(max_workers=1)
+        self.monitor = QTimer(self)
+        self.monitor.timeout.connect(self.poll)
+        self.monitor.start(30000)
+        self.job = None
+
+    def poll(self):
+        if self.job is None or self.job.done():
+            self.job = self.executor.submit(self.monitor_once)
+
+    def monitor_once(self):
+        if self.service.store:
+            n = self.service.call("tick", {})
+            if n:
+                self.monitored.emit(n)
 
     @Property(bool, constant=True)
     def openResults(self):
@@ -68,6 +84,26 @@ class Bridge(QObject):
 
                 OpusReader(self, url, resolved)
                 return
+        if op == "pageRefresh":
+            try:
+                store = self.service.store
+                thread, goal = store.video_source(p["id"])
+                dialog = VideoReader(self.window, thread, goal)
+
+                def finished(accepted):
+                    rows = list(dialog.rows.values())
+                    dialog.view.page().deleteLater()
+                    dialog.deleteLater()
+                    if accepted and rows:
+                        self.executor.submit(self.refresh_video, num, store, p["id"], rows)
+                    else:
+                        self.answer.emit(num, '{"cancel":true}')
+
+                dialog.finished.connect(finished)
+                dialog.open()
+            except Exception as exc:
+                self.answer.emit(num, json.dumps({"error": str(exc)}))
+            return
         if op == "openFolder":
             target = (
                 self.service.library.root
@@ -121,6 +157,14 @@ class Bridge(QObject):
             self.answer.emit(num, "{}")
             return
         self.executor.submit(self.handle, num, op, p)
+
+    def refresh_video(self, num, store, ident, rows):
+        try:
+            result = store.refresh(ident, page_rows=rows)
+            reply = {"result": result}
+        except Exception as exc:
+            reply = {"error": str(exc)[:350]}
+        self.answer.emit(num, json.dumps(reply))
 
     def handle(self, num, op, p):
         try:

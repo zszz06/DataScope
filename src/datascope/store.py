@@ -10,10 +10,12 @@ from datetime import datetime
 from pathlib import Path
 
 from .analysis import LABELS, analyze, sentiment, terms
-from .bilibili import collect_bili, expand_pool, fetch_replies
+from .bilibili import VIDEO, AccessDenied, bili_url, collect_bili, expand_pool, fetch_replies
 from .sampling import options, sample, strata, weight
 from .sources import CST, fetch, normalize, now, read_payload
 from .wordcloud import cloud_terms
+
+INTERVALS = (0, 30, 60, 360, 1440)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, name TEXT, type TEXT, url TEXT, selector TEXT,
@@ -30,6 +32,9 @@ CREATE TABLE IF NOT EXISTS history(id INTEGER REFERENCES comments(id) ON DELETE 
     at TEXT, body TEXT, likes INTEGER);
 CREATE INDEX IF NOT EXISTS versions ON history(id);
 CREATE TABLE IF NOT EXISTS logs(task INTEGER, msg TEXT,date TEXT);
+CREATE TABLE IF NOT EXISTS observations(
+    task INTEGER REFERENCES tasks(id), at TEXT, origin TEXT, total INTEGER,
+    roots INTEGER, replies INTEGER, added INTEGER, updated INTEGER, error TEXT, missed INTEGER);
 CREATE TABLE IF NOT EXISTS captures(task INTEGER PRIMARY KEY REFERENCES tasks(id), info TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY, value TEXT);
 PRAGMA user_version=1;
@@ -45,6 +50,15 @@ class Store:
             if db.execute("pragma user_version").fetchone()[0] > 1:
                 raise ValueError("数据库版本过高")
             db.executescript(SCHEMA)
+            # Keep the latest successful pre-upgrade capture as a comparison baseline.
+            db.execute("""INSERT INTO observations(task,at,origin,total,roots,replies,added,updated,missed)
+                SELECT task, json_extract(info,'$.at'), '历史批次',json_extract(info,'$.total'),
+                    json_extract(info,'$.count')-json_extract(info,'$.replies'),
+                    json_extract(info,'$.replies'),json_extract(info,'$.added'),
+                    json_extract(info,'$.updated'),0
+                FROM captures JOIN tasks ON tasks.id=captures.task
+                WHERE type='网页' AND json_valid(info) AND json_extract(info,'$.at') IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM observations WHERE observations.task=captures.task)""")
 
     @contextmanager
     def connect(self):
@@ -67,14 +81,27 @@ class Store:
             raise
         return str(path.parent)
 
-    def ingest(self, items, name, url, kind="文件导入", selector="", freq=0, *, capture=None):
+    def ingest(
+        self,
+        items,
+        name,
+        url,
+        kind="文件导入",
+        selector="",
+        freq=0,
+        *,
+        capture=None,
+        origin="手动",
+        missed=0,
+        refreshing=False,
+    ):
         stamp = now()
         rows = [row for item in items if (row := normalize(item))]
         if not rows:
             raise ValueError("未找到评论正文，请检查数据字段或 CSS 选择器")
         if len(rows) > 20000:
             raise ValueError("单批最多 20000 条，请分批导入")
-        if freq not in [0, 30, 60, 360, 1440]:
+        if type(freq) is not int or freq not in INTERVALS:
             raise ValueError("采集间隔不合法")
         if not name.strip():
             raise ValueError("请填写任务名称")
@@ -92,8 +119,10 @@ class Store:
             if task:
                 ident = task[0]
                 db.execute(
-                    "UPDATE tasks SET freq=?,due=?,paused=0 WHERE id=?",
-                    (freq, time.time() + 60 * freq, ident),
+                    "UPDATE tasks SET due=?+60*freq WHERE id=?"
+                    if refreshing
+                    else "UPDATE tasks SET freq=?,due=?,paused=0 WHERE id=?",
+                    (time.time(), ident) if refreshing else (freq, time.time() + 60 * freq, ident),
                 )
             else:
                 ident = db.execute("SELECT COALESCE(MAX(id)+1,0) FROM tasks").fetchone()[0]
@@ -172,6 +201,22 @@ class Store:
                     "updated": updated,
                 }
                 db.execute("INSERT OR REPLACE INTO captures VALUES(?,?)", (ident, json.dumps(info)))
+                if kind == "网页":
+                    db.execute(
+                        "INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            ident,
+                            stamp,
+                            origin,
+                            info.get("total"),
+                            len(keys) - info["replies"],
+                            info["replies"],
+                            added,
+                            updated,
+                            None,
+                            missed,
+                        ),
+                    )
                 msg = f"采集 {len(keys)} 条，" + msg
                 if "sample" in info:
                     stats = info["sample"]
@@ -180,6 +225,8 @@ class Store:
                         msg += f"，目标 {stats['limit']} 条，去重后可选 {stats['unique']} 组"
                     if stats.get("rootPct") is not None:
                         msg += f"，一级 {stats['selectedRoots']} 条，楼中楼 {stats['selectedReplies']} 条"
+            if origin != "手动":
+                msg = origin + " · " + msg
             db.execute("INSERT INTO logs VALUES(?,?,?)", (ident, msg, stamp))
         return {"id": ident, "message": msg, "added": added, "updated": updated}
 
@@ -211,6 +258,14 @@ class Store:
                 )
             elif action == "purge":
                 db.executemany("DELETE FROM comments WHERE bin=1 AND id=?", [(i,) for i in ids])
+            elif action == "interval":
+                if type(value) is not int or value not in INTERVALS:
+                    raise ValueError("采集间隔不合法")
+                if not db.execute(
+                    "UPDATE tasks SET freq=?,due=?,paused=0 WHERE id=? AND type='网页'",
+                    (value, time.time() + 60 * value, ids[0]),
+                ).rowcount:
+                    raise ValueError("请选择在线任务")
             elif action == "pause":
                 db.execute(
                     "UPDATE tasks SET paused=?, due=? WHERE id=?", (int(value), time.time(), ids[0])
@@ -220,12 +275,27 @@ class Store:
             else:
                 raise ValueError("不支持该操作")
 
-    def refresh(self, ident, sampling=None):
+    def video_source(self, ident):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT info FROM captures JOIN tasks ON tasks.id=captures.task WHERE task=? AND type='网页'",
+                (ident,),
+            ).fetchone()
+        info = json.loads(row[0]) if row else {}
+        thread = info.get("thread", {})
+
+        url = VIDEO + str(thread.get("bvid", ""))
+        if thread.get("type") != 1 or bili_url(url) != url:
+            raise ValueError("请先选择视频任务。")
+        return thread, info.get("sample", {}).get("targetRoots")
+
+    def refresh(self, ident, sampling=None, *, page_rows=None, scheduled=False, missed=0):
         with self.connect() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=? AND type='网页'", (ident,)).fetchone()
             previous = db.execute("SELECT info FROM captures WHERE task=?", (ident,)).fetchone()
         if not task:
             raise ValueError("请选择网页任务")
+        origin = "定时" if scheduled else "网页补充" if page_rows else "手动"
         try:
             old = json.loads(previous[0]) if previous else {}
             thread = old.get("thread")
@@ -233,7 +303,9 @@ class Store:
             limit, mode = options(settings)
             pct, fill = strata(settings)
             if thread:
-                data, info = collect_bili(task["url"], thread, settings, fetch_replies, expand_pool)
+                data, info = collect_bili(
+                    task["url"], thread, settings, fetch_replies, expand_pool, page_rows=page_rows
+                )
             else:
                 data = fetch(task["url"], task["selector"])
                 info = {}
@@ -251,17 +323,46 @@ class Store:
                 task["selector"],
                 task["freq"],
                 capture=info,
+                origin=origin,
+                missed=missed,
+                refreshing=True,
             )
         except Exception as exc:
+            stop = isinstance(exc, AccessDenied) and bool(task["freq"])
+            error = str(exc)[:180] + ("（监控已暂停）" if stop else "")
             with self.connect() as db:
                 db.execute(
-                    "UPDATE tasks SET due=? WHERE id=?",
-                    (time.time() + max(task["freq"] * 60, 1800), ident),
+                    "UPDATE tasks SET due=?,paused=max(paused,?) WHERE id=?",
+                    (time.time() + max(task["freq"] * 60, 1800), int(stop), ident),
                 )
                 db.execute(
-                    "INSERT INTO logs VALUES(?,?,?)", (ident, "采集失败：" + str(exc)[:180], now())
+                    "INSERT INTO observations(task,at,origin,error,missed) VALUES(?,?,?,?,?)",
+                    (ident, now(), origin, error, missed),
                 )
+                db.execute("INSERT INTO logs VALUES(?,?,?)", (ident, "采集失败：" + error, now()))
             raise
+
+    def run_due(self):
+        runs = 0
+        for ident in self.due():
+            # A second desktop window may point to the same SQLite database.
+            with self.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                clock = time.time()
+                task = db.execute(
+                    "SELECT freq,due FROM tasks WHERE id=? AND freq>0 AND paused=0 AND due<=?",
+                    (ident, clock),
+                ).fetchone()
+                if not task:
+                    continue
+                missed = int((clock - task["due"]) // (task["freq"] * 60))
+                db.execute("UPDATE tasks SET due=? WHERE id=?", (clock + task["freq"] * 60, ident))
+            runs += 1
+            try:
+                self.refresh(ident, scheduled=True, missed=missed)
+            except Exception:
+                continue  # failure logged by refresh, keep processing other due tasks
+        return runs
 
     def due(self):
         with self.connect() as db:
@@ -294,6 +395,10 @@ class Store:
                 task["minutes"] = task["freq"]
                 task["freq"] = f"每 {task['freq']} 分钟" if task["freq"] else "单次"
             logs = [dict(r) for r in db.execute("SELECT * FROM logs ORDER BY rowid DESC LIMIT 100")]
+            observations = [
+                dict(r)
+                for r in db.execute("SELECT * FROM observations ORDER BY rowid DESC LIMIT 100")
+            ]
             copies = dict(db.execute("SELECT comment_id,copies FROM similar"))
             records = db.execute("""SELECT id,src,text,at,first_seen,likes AS 'like',topic,parent,
                    external, coalesce(override,emotion) AS e,star,bin FROM comments ORDER BY id""").fetchall()
@@ -326,6 +431,7 @@ class Store:
             "tasks": tasks,
             "db": rows,
             "logs": logs,
+            "observations": observations,
             "labels": labels,
             "date": ref.isoformat(),
             "cloudIgnore": state.get("cloudIgnore", []),
