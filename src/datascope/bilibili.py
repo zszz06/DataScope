@@ -371,7 +371,7 @@ def supplement_roots(rows, path, thread):
     return [*rows, *extra], len(extra)
 
 
-def collect_bili(url, thread, settings, fetch, expand_replies, *, page_rows=None):
+def collect_bili(url, thread, settings, fetch, expand_replies, *, video_fetch=None):
     if url.startswith(VIDEO) and (
         thread.get("type") != 1 or thread.get("bvid") != url.removeprefix(VIDEO)
     ):
@@ -386,12 +386,16 @@ def collect_bili(url, thread, settings, fetch, expand_replies, *, page_rows=None
         rows, info["expansion"] = expand_replies(
             url, thread, rows, budget=page_budget(settings.get("limit"), 12)
         )
-    if page_rows:
-        seen = {r["id"] for r in rows}
-        extra = [r for r in page_rows if r["id"] not in seen]
-        roots = sum(r["parent"] == "0" for r in extra)
-        info["videoPage"] = {"roots": roots, "replies": len(extra) - roots}
-        rows = [*rows, *extra]
     if settings.get("supplement"):
         rows, info["localRoots"] = supplement_roots(rows, settings["supplement"], thread)
+    if (
+        video_fetch
+        and url.startswith(VIDEO)
+        and settings.get("widen")
+        and settings.get("rootPct") != 0
+    ):
+        extra, scan = video_fetch(thread, settings, rows)
+        if scan:
+            info["videoPage"] = scan
+        rows = [*rows, *extra]
     return rows, info

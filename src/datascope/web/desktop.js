@@ -54,6 +54,12 @@ new QWebChannel(qt.webChannelTransport, async channel => {
         if (o.error || o.cancel) p.reject(new Error(o.error || 'cancel'));
         else p.resolve(o.result)
     })
+    bridge.videoProgress.connect(msg=>{
+        const label=$('autoStatus')
+        if(label)label.textContent=msg
+        const form=$('taskForm')
+        if(form?.getAttribute('aria-busy')==='true') form.querySelector('.warn').textContent=msg?msg+'…':'正在整理样本…'
+    })
     await sync();
     if (bridge.openCloud && s) go(4,3)
     else if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
@@ -218,6 +224,7 @@ function newTask(k = 2, group = null) {
         <label class="line file-only"><input id="fileSampling" type="checkbox">抽样导入并合并相似评论</label>
         <div class="form web-only">
             <label>网页地址或 BV 号<input id="sourceUrl" placeholder="输入 BV 号，或粘贴 B 站视频、动态及静态网页链接" oninput="resetWebPreview(true)"></label>
+            <div class="tools" id="videoSession" hidden>${B('登录 B 站','User','connectBili()','link','id="connectVideo"')}${B('清除会话','','clearBili()','link')}<small>视频自动翻页 · 本次运行内复用登录</small></div>
             <p class="opus-note sub">可分层抽取一级评论和楼中楼。定时监测仅在应用运行且本工作区打开时生效。</p>
             <div class="task-options">
                 <label class="static-only">评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
@@ -258,7 +265,8 @@ function resetWebPreview(urlChanged = false) {
         try { host = new URL($('sourceUrl').value.trim()).hostname } catch {}
         const value=$('sourceUrl').value.trim()
         form.dataset.bili = String(/^(bv|av)/i.test(value) || /(^|\.)(bilibili\.com|b23\.tv)\.?$/i.test(host))
-        $('consentHint').textContent = form.dataset.bili==='true' ? '已确认允许按所选周期采集，仅在游客可见范围内采样' : '已确认该网页允许自动采集'
+        $('videoSession').hidden=!(sourceIdentity(value)?.startsWith('video:')||host==='b23.tv')
+        $('consentHint').textContent = form.dataset.bili==='true' ? '已确认允许按所选周期采集，仅采集当前会话可见的评论' : '已确认该网页允许自动采集'
     }
 }
 
@@ -355,7 +363,7 @@ async function submitTask(preview, reuse=false) {
             $('webPreview').innerHTML = `${video?`<div class="quota-line"><b>B 站视频 · ${esc(video)}</b><br>${esc(res.thread.title)}</div>`:''}
                 <b>采集样本 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
                 ${samplingSummary(res.sample,res.count)}
-                <div>${scanSummary(res.rootScan)}${res.reused?'已复用本批候选，未重新联网。':''}</div>
+                <div>${scanSummary(res.rootScan)}${autoSummary(res.videoPage)}${res.reused?'已复用本批候选，未重新联网。':''}</div>
                 ${res.thread && fillCapacity(res.sample)?B('用本批候选补至 '+N(fillCapacity(res.sample))+' 条','','previewByCount()','link'):''}
                 <div>预览前 ${res.examples.length} 条，首次读取后 5 分钟内可保存</div>
                 ${res.examples.map((x,i)=>`<p>${i+1}. ${esc(x)}</p>`).join('')}`
@@ -392,7 +400,31 @@ function taskInfo(id) {
     let t = s.tasks[id];
     modal('任务详情', `<div class="stack"><p class="mono">${esc(t.url)}</p><div>${statusBadge(t)}　${t.freq}　${t.type}</div><p>${esc(t.selector)}</p><input id="rename" value="${esc(t.name)}" maxlength="60">${B('保存名称','Check',`mutate('rename',[${id}],$('rename').value.trim())`)}${t.type==='网页'?B('立即更新','RefreshCw',`runTask(${id},true)`):''}</div>`)
 }
-async function runTask(id, once = false, sampling, fromPage = false) {
+async function connectBili(id) {
+    const form=$('taskForm')
+    const ok=await rpc('biliLogin')
+    if(!ok) return
+    if(id!==undefined) {
+        const x=s.tasks[id].capture.sample
+        return runTask(id,true,{...x,widen:true})
+    }
+    if(form?.isConnected) {
+        delete form.dataset.pool
+        resetWebPreview()
+        $('connectVideo').textContent='已登录 · 切换账号'
+        if($('consent').checked && $('sourceUrl').value.trim()) await submitTask(true)
+    }
+}
+async function clearBili(){
+    await rpc('biliLogout')
+    if($('taskForm')){
+        delete $('taskForm').dataset.pool
+        resetWebPreview()
+        $('connectVideo').textContent='登录 B 站'
+    }
+    toast('已清除本次 B 站会话')
+}
+async function runTask(id, once = false, sampling) {
     let t = s.tasks[id];
     if (once || !t.minutes) {
         closePop();
@@ -403,7 +435,7 @@ async function runTask(id, once = false, sampling, fromPage = false) {
         toast('正在更新…');
         try {
             if ($('pageRead')) $('pageRead').disabled=true
-            let res = await rpc(fromPage?'pageRefresh':'refresh', {
+            let res = await rpc('refresh', {
                 id,sampling
             });
             toast(res.message)

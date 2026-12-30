@@ -1,9 +1,12 @@
 """Scheduled collection, root visibility and session boundaries. No external network."""
 
+import json
+
 import pytest
 
 from datascope import bilibili as api
 from datascope.service import Service
+from datascope.video_pool import VideoPool
 
 BV = "BV1AbcDef123"
 URL = api.VIDEO + BV
@@ -25,21 +28,87 @@ def setup_video(tmp_path, monkeypatch, rows, freq=30, **settings):
 
 def test_video_page_quota_and_guest_scope(tmp_path, monkeypatch):
     base = roots(1, 5) + [dict(id=str(i), parent="1", text=f"回复{i}") for i in range(101, 126)]
-    s = setup_video(tmp_path, monkeypatch, base, limit=100, rootPct=70, fill=True)
+    monkeypatch.setattr(api, "widen_roots", lambda u, t, r, **kw: (r, {}))
+    s = setup_video(tmp_path, monkeypatch, base, limit=100, rootPct=70, fill=True, widen=True)
     db = s.store
-    assert db.video_source(0) == (THREAD, 70)
     assert db.snapshot()["tasks"][0]["capture"]["sample"]["selectedRoots"] == 4
-    page = roots(1, 81) + [dict(id=str(i), parent="1", text=f"回复{i}") for i in range(120, 136)]
-    db.refresh(0, page_rows=page)
+    counts = []
+
+    def automatic(thread, settings, initial):
+        pool = VideoPool(thread, settings, initial)
+        for last in [20, 20, 40, 60, 80]:
+            batch = [
+                dict(oid=42, type=1, rpid=i, content={"message": f"第{i}个观点"})
+                for i in range(1, last + 1)
+            ]
+            batch += [
+                dict(oid=42, type=1, rpid=i, parent=1, content={"message": f"回复{i}"})
+                for i in range(120, 136)
+            ]
+            reason = pool.consume(json.dumps(batch))
+            if reason:
+                assert reason == "达到配额" and last == 80
+                counts.append(pool.counts)
+                return pool.report(reason)
+        pytest.fail("Quota not met")
+
+    s.video_fetch = automatic
+    s.call("refresh", dict(id=0))
     cap = db.snapshot()["tasks"][0]["capture"]
-    assert cap["videoPage"] == dict(roots=76, replies=10)
+    assert cap["videoPage"] == dict(roots=76, replies=10, pages=4, reason="达到配额")
     assert (cap["count"], cap["replies"]) == (100, 30)
     assert cap["sample"]["raw"] == 115
-    db.refresh(0)
-    snap = db.snapshot()
-    cap = snap["tasks"][0]["capture"]
-    assert "videoPage" not in cap and cap["count"] == 29 and len(snap["db"]) >= 100
-    assert snap["observations"][1]["origin"] == "网页补充"
+    db.mutate("pause", [0], False)
+    assert s.call("tick", {}) == 1
+    assert counts == [(80, 35)] * 2
+    for reason in ("等待超时", "没有更多可见评论"):
+        s.video_fetch = lambda *_, reason=reason: (
+            [],
+            dict(roots=0, replies=0, pages=0, reason=reason),
+        )
+        previous = db.snapshot()["tasks"][0]["capture"]
+        db.mutate("pause", [0], False)
+        assert s.call("tick", {}) == 1
+        snapshot = db.snapshot()
+        assert snapshot["observations"][0]["error"]
+        assert snapshot["tasks"][0]["capture"] == previous
+        assert not snapshot["tasks"][0]["paused"]
+    s.video_fetch = lambda *_: ([], dict(roots=0, replies=0, reason="需要登录"))
+    db.mutate("pause", [0], False)
+    assert s.call("tick", {}) == 1
+    task = db.snapshot()["tasks"][0]
+    assert task["paused"] and task["capture"]["count"] == 100
+
+
+def test_automatic_dedupe_and_idle():
+    pool = VideoPool(THREAD, dict(limit=2, rootPct=100, mode="order"), [])
+    r = dict(oid=42, type=1, rpid=1, content={"message": "同一评论"})
+    batch = json.dumps([r, dict(r, rpid=2)])
+    assert pool.consume(batch) is None and pool.counts == (1, 0)
+    for _ in range(4):
+        assert pool.consume(batch) is None
+    assert pool.consume(batch) == "没有更多可见评论"
+    with pytest.raises(ValueError, match="不匹配"):
+        pool.consume(json.dumps([dict(r, oid=52)]))
+
+
+def test_preview_and_save_use_one_automatic_pool(tmp_path, monkeypatch):
+    s = Service(tmp_path)
+    calls = []
+    monkeypatch.setattr("datascope.service.video_thread", lambda url: THREAD)
+    monkeypatch.setattr("datascope.service.fetch_replies", lambda *_: (roots(1, 5), 666))
+    monkeypatch.setattr(api, "widen_roots", lambda u, t, r, **kw: (r, {}))
+
+    def auto(*args):
+        calls.append(1)
+        return roots(5, 85), dict(roots=80, replies=0, pages=4)
+
+    s.video_fetch = auto
+    p = dict(url=BV, sampling=dict(limit=70, rootPct=100, widen=True))
+    preview = s.call("web", dict(p, preview=True))
+    assert preview["count"] == 70 and preview["videoPage"]["pages"] == 4
+    assert s.call("web", dict(p, ticket=preview["ticket"]))["added"] == 70
+    assert calls == [1]
 
 
 def test_multiple_pages_no_count_and_nested_strings(monkeypatch):

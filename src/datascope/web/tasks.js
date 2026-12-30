@@ -66,7 +66,7 @@ function resultView(t) {
         (t.type==='网页' ? B('再次采集','RefreshCw',`runTask(${t.id},true)`,'','id="runAgain"') : '') +
         (a.length ? B('分析本次样本','ChartColumnBig',`analyzeResult(${t.id})`,'primary') : '')
     const notice = web ? (scanSummary(c.rootScan)+
-        (c.videoPage?`本次视频页另补一级 ${c.videoPage.roots} 条、回复 ${c.videoPage.replies} 条。 `:'')+(c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
+        autoSummary(c.videoPage)+(c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
         `读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。仅在可见候选中抽样，不能代表全部评论。` :
         '未额外展开楼中楼，仅代表可见候选。')) : t.type==='网页' ? '仅从本次网页匹配到的非空正文中取样。' : '本批样本来自导入文件。'
     const metrics = stat('实际采集',N(c.count),`新增 ${N(c.added)} · 更新 ${N(c.updated)}`) +
@@ -96,9 +96,10 @@ function resultView(t) {
         ${t.type==='网页'?`<div class="tools monitor-row">${B('长线监测','Radio',`monitorDialog(${t.id})`,'link','id="monitor"')}<small>${esc(nextRun(t))}</small></div>`:''}
         <div class="result-stats">${metrics}</div>
         <div class="sample-summary">${samplingSummary(c.sample,c.count)}
-            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${c.thread?.bvid && c.sample?.rootPct!==0?B('从视频页补充','MessagesSquare',`runTask(${t.id},true,null,true)`,'link','id="pageRead"'):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
+            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${c.thread?.bvid && c.sample?.rootPct!==0?B('登录并自动采集','MessagesSquare',`connectBili(${t.id})`,'link','id="pageRead"')+B('清除会话','','clearBili()','link'):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
         <div class="sub">${notice}${a.length!==c.count?` 当前可见 ${N(a.length)} 条，已排除移入回收站或删除的记录。`:''}</div>
-        ${c.thread?.bvid && c.sample?.availableRoots<c.sample?.targetRoots?`<div class="quota-note">一级候选还差 ${N(c.sample.targetRoots-c.sample.availableRoots)} 条。游客可见范围有限，平台总数包含楼中楼。可点“从视频页补充”，登录后滚动加载更多评论，仅用于本次抽样。</div>`:''}
+        <div class="quota-line" id="autoStatus" role="status"></div>
+        ${c.thread?.bvid && c.sample?.availableRoots<c.sample?.targetRoots?`<div class="quota-note">一级候选还差 ${N(c.sample.targetRoots-c.sample.availableRoots)} 条。平台总数包含楼中楼。${!c.sample.widen?"请启用自动翻页。":!c.videoPage || c.videoPage.reason==="需要登录"?"游客范围有限，可登录后自动翻页。":"已按本次可见范围抽样。"}</div>`:''}
         ${log?.msg.startsWith('采集失败')?`<p class="warn">${esc(log.msg)}，保留上次结果。</p>`:''}</section>` +
         panel(web?'评论原文 · 按点赞排序':'采集原文',(list||empty('没有可见的记录'))+pages,
             `<div class="tools">${options.length>1?filter:''}${B('任务全部数据','ArrowRight',`taskData(${t.id})`,'link')}</div>`,'sample-list')
@@ -128,7 +129,7 @@ function ratioControls(sample,allowReplies) {
             <label class="line">候选不足时 ${select('fillQuota',[[1,'数量优先，用另一层补足'],[0,'比例优先，减少总数']],sample.fill===false?0:1,'samplingChanged()','候选不足时')}</label>
         </div>
     </div>` + (allowReplies?`<div class="root-options">
-        <div class="tools"><label class="line"><input type="checkbox" id="widenRoots" ${sample.widen===false?'':'checked'} onchange="samplingChanged()">扩展一级评论</label>
+        <div class="tools"><label class="line"><input type="checkbox" id="widenRoots" ${sample.widen===false?'':'checked'} onchange="samplingChanged()">扩展一级评论（自动翻页）</label>
         <label class="line"><input type="checkbox" id="sampleExpand" ${sample.expand===false?'':'checked'} onchange="samplingChanged()">展开公开回复</label></div>
         <div class="tools">${B('补充一级评论','Upload','chooseRoots()','link')}
         <span class="sub grow ellipsis" id="rootFile" data-path="${esc(sample.supplement||'')}">${esc(sample.supplement||'同一评论区的 CSV / JSON，须含评论编号')}</span>
@@ -214,6 +215,11 @@ function quotaSummary(x) {
         <div class="quota-detail">一级可选 ${N(x.availableRoots)} / 目标 ${N(x.targetRoots)}　楼中楼可选 ${N(x.availableReplies)} / 目标 ${N(x.targetReplies)}
         <br><b>实际一级 ${N(x.selectedRoots)} 条（${actual}%） · 楼中楼 ${N(x.selectedReplies)} 条（${+(100-actual).toFixed(1)}%）</b></div>
         ${reason?`<div>${reason}</div>`:''}`
+}
+
+function autoSummary(scan) {
+    if (!scan) return ''
+    return `自动翻页${scan.pages!=null?' '+scan.pages+' 批':''}，另获一级 ${N(scan.roots)} 条、回复 ${N(scan.replies)} 条。${scan.reason?esc(scan.reason)+'。':''} `
 }
 
 function scanSummary(scan) {
@@ -307,7 +313,7 @@ function monitorDialog(id) {
         <div class="tools">${statusBadge(t)}<span>${esc(nextRun(t))}</span>
         ${t.minutes?B(t.paused?'恢复':'暂停',t.paused?'Play':'Pause',`runTask(${id})`,'link'):''}</div>
         <label>采集周期　${select('interval',periods,t.minutes,'','采集周期')}</label>
-        <small>仅在应用运行且当前工作区打开时执行，可最小化到托盘。错过多个周期后补查一次。保存周期后重新计时。${t.capture.thread?'定时采集使用游客可见范围，不复用网页登录。':''}</small>
+        <small>仅在应用运行且当前工作区打开时执行，可最小化到托盘。错过多个周期后补查一次。保存周期后重新计时。${t.capture.thread?.bvid?'定时采集复用本次应用运行中的登录。登录过期时会暂停已依赖登录的任务。':''}</small>
         <h3>运行对比</h3>
         ${history?`<div class="scroll"><table><thead><tr><th>时间 / 方式</th><th>平台总数 (变化)</th><th>一级 / 回复</th><th>新增 / 更新</th></tr></thead><tbody>${history}</tbody></table></div>`:'<small>下次运行后显示对比，旧记录请在任务时间线查看。</small>'}
         <small>显示工作区最近 100 次运行中本任务的记录。平台总数与上次成功对比，新增指首次入库，随机抽样可能抽中历史评论。</small>

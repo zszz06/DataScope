@@ -18,7 +18,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from datascope.opus_reader import OpusReader
-from datascope.video_reader import VideoReader
+from datascope.video_reader import VideoSession
 
 WEB = Path(__file__).parent / "web"
 
@@ -35,6 +35,7 @@ class Page(QWebEnginePage):
 class Bridge(QObject):
     answer = Signal(int, str)
     monitored = Signal(int)
+    videoProgress = Signal(str)
 
     def __init__(self, window, service):
         super().__init__(window)
@@ -45,6 +46,9 @@ class Bridge(QObject):
         self.monitor.timeout.connect(self.poll)
         self.monitor.start(30000)
         self.job = None
+        self.videos = VideoSession(window)
+        self.videos.progress.connect(self.videoProgress)
+        self.service.video_fetch = self.videos.fetch
 
     def poll(self):
         if self.job is None or self.job.done():
@@ -84,23 +88,13 @@ class Bridge(QObject):
 
                 OpusReader(self, url, resolved)
                 return
-        if op == "pageRefresh":
+        if op in ("biliLogin", "biliLogout"):
             try:
-                store = self.service.store
-                thread, goal = store.video_source(p["id"])
-                dialog = VideoReader(self.window, thread, goal)
-
-                def finished(accepted):
-                    rows = list(dialog.rows.values())
-                    dialog.view.page().deleteLater()
-                    dialog.deleteLater()
-                    if accepted and rows:
-                        self.executor.submit(self.refresh_video, num, store, p["id"], rows)
-                    else:
-                        self.answer.emit(num, '{"cancel":true}')
-
-                dialog.finished.connect(finished)
-                dialog.open()
+                if op == "biliLogin":
+                    self.videos.login(lambda ok: self.answer.emit(num, json.dumps({"result": ok})))
+                else:
+                    self.videos.disconnect_account()
+                    self.answer.emit(num, '{"result":true}')
             except Exception as exc:
                 self.answer.emit(num, json.dumps({"error": str(exc)}))
             return
@@ -157,14 +151,6 @@ class Bridge(QObject):
             self.answer.emit(num, "{}")
             return
         self.executor.submit(self.handle, num, op, p)
-
-    def refresh_video(self, num, store, ident, rows):
-        try:
-            result = store.refresh(ident, page_rows=rows)
-            reply = {"result": result}
-        except Exception as exc:
-            reply = {"error": str(exc)[:350]}
-        self.answer.emit(num, json.dumps(reply))
 
     def handle(self, num, op, p):
         try:
@@ -264,6 +250,7 @@ def main():
         QTimer.singleShot(30000, lambda: finish(False))
     else:
         window.show()
+    app.aboutToQuit.connect(window.bridge.videos.shutdown)
     code = app.exec()
     window.bridge.executor.shutdown(wait=True)
     window.tray.hide()

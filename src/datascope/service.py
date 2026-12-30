@@ -106,6 +106,7 @@ class Service:
             self.config.update(json.loads(self.cfg_path.read_text(encoding="utf8")))
         self.preview = None
         self.store = None
+        self.video_fetch = None
         path = Path(self.config["workspace"])
         default_root = (
             path.parent
@@ -172,7 +173,9 @@ class Service:
                     thread = p.get("thread")
                 if not thread:
                     raise ValueError("请通过桌面客户端打开动态链接")
-                rows, info = collect_bili(url, thread, settings, fetch_replies, expand_pool)
+                rows, info = collect_bili(
+                    url, thread, settings, fetch_replies, expand_pool, video_fetch=self.video_fetch
+                )
             else:
                 rows = fetch(url, selector)
                 info = {}
@@ -199,6 +202,7 @@ class Service:
                 "thread": info.get("thread"),
                 "sample": info["sample"],
                 "rootScan": info.get("rootScan"),
+                "videoPage": info.get("videoPage"),
                 "reused": bool(p.get("ticket")),
                 "examples": [r["text"][:180] for r in rows[:5]],
             }
@@ -303,9 +307,9 @@ class Service:
         if op == "versions":
             return db.versions(p["id"])
         if op == "refresh":
-            return db.refresh(p["id"], p.get("sampling"))
+            return db.refresh(p["id"], p.get("sampling"), video_fetch=self.video_fetch)
         if op == "tick":
-            return db.run_due()
+            return db.run_due(self.video_fetch)
         if op == "save" and p["key"] == "cloudIgnore":
             words = p.get("value")
             if (

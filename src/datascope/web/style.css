@@ -1516,3 +1516,5 @@ body.mini {
 
 .monitor-row { margin-top: 6px; flex-wrap: wrap }
 #taskForm[data-bili="true"] .task-options { grid-template-columns: 1fr }
+
+#videoSession[hidden] { display:none }

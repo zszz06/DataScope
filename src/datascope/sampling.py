@@ -73,6 +73,7 @@ class Groups:
                 self.members.append([])
             self.exact[key] = group
         self.members[group].append(row)
+        return group
 
 
 def strata(settings):

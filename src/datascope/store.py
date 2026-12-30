@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .analysis import LABELS, analyze, sentiment, terms
-from .bilibili import VIDEO, AccessDenied, bili_url, collect_bili, expand_pool, fetch_replies
+from .bilibili import AccessDenied, collect_bili, expand_pool, fetch_replies
 from .sampling import options, sample, strata, weight
 from .sources import CST, fetch, normalize, now, read_payload
 from .wordcloud import cloud_terms
@@ -275,27 +275,13 @@ class Store:
             else:
                 raise ValueError("不支持该操作")
 
-    def video_source(self, ident):
-        with self.connect() as db:
-            row = db.execute(
-                "SELECT info FROM captures JOIN tasks ON tasks.id=captures.task WHERE task=? AND type='网页'",
-                (ident,),
-            ).fetchone()
-        info = json.loads(row[0]) if row else {}
-        thread = info.get("thread", {})
-
-        url = VIDEO + str(thread.get("bvid", ""))
-        if thread.get("type") != 1 or bili_url(url) != url:
-            raise ValueError("请先选择视频任务。")
-        return thread, info.get("sample", {}).get("targetRoots")
-
-    def refresh(self, ident, sampling=None, *, page_rows=None, scheduled=False, missed=0):
+    def refresh(self, ident, sampling=None, *, video_fetch=None, scheduled=False, missed=0):
         with self.connect() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=? AND type='网页'", (ident,)).fetchone()
             previous = db.execute("SELECT info FROM captures WHERE task=?", (ident,)).fetchone()
         if not task:
             raise ValueError("请选择网页任务")
-        origin = "定时" if scheduled else "网页补充" if page_rows else "手动"
+        origin = "定时" if scheduled else "手动"
         try:
             old = json.loads(previous[0]) if previous else {}
             thread = old.get("thread")
@@ -304,11 +290,25 @@ class Store:
             pct, fill = strata(settings)
             if thread:
                 data, info = collect_bili(
-                    task["url"], thread, settings, fetch_replies, expand_pool, page_rows=page_rows
+                    task["url"],
+                    thread,
+                    settings,
+                    fetch_replies,
+                    expand_pool,
+                    video_fetch=video_fetch,
                 )
             else:
                 data = fetch(task["url"], task["selector"])
                 info = {}
+            scan = info.get("videoPage") or {}
+            # A failed page load is not a new observation of a smaller discussion.
+            if scan.get("reason") == "等待超时":
+                raise ValueError("自动分页超时，保留上批数据。")
+            if old.get("videoPage", {}).get("roots"):
+                if scan.get("reason") == "需要登录":
+                    raise AccessDenied("登录会话已失效，请点击“登录并自动采集”。")
+                if scan.get("reason") == "没有更多可见评论" and not scan.get("pages"):
+                    raise ValueError("未读到新分页，保留上批数据。")
             data, details = sample(data, limit, mode, root_pct=pct, fill=fill)
             if thread:
                 details["sample"].update(
@@ -342,7 +342,7 @@ class Store:
                 db.execute("INSERT INTO logs VALUES(?,?,?)", (ident, "采集失败：" + error, now()))
             raise
 
-    def run_due(self):
+    def run_due(self, video_fetch=None):
         runs = 0
         for ident in self.due():
             # A second desktop window may point to the same SQLite database.
@@ -359,7 +359,7 @@ class Store:
                 db.execute("UPDATE tasks SET due=? WHERE id=?", (clock + task["freq"] * 60, ident))
             runs += 1
             try:
-                self.refresh(ident, scheduled=True, missed=missed)
+                self.refresh(ident, scheduled=True, missed=missed, video_fetch=video_fetch)
             except Exception:
                 continue  # failure logged by refresh, keep processing other due tasks
         return runs
