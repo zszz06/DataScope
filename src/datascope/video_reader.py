@@ -32,7 +32,7 @@ READ = """
     if((!el.getClientRects().length && !el.shadowRoot?.querySelector('#comment')?.getClientRects().length) || !d?.content?.message) return null
     return {type:d.type,oid:String(d.oid_str||d.oid),rpid_str:d.rpid_str,
       root:String(d.root_str||d.root||0),parent:String(d.parent_str||d.parent||0),
-      ctime:d.ctime,like:d.like,content:{message:d.content.message}}
+      ctime:d.ctime,like:d.like,rcount:d.rcount,content:{message:d.content.message}}
  }
  const results=[]
  for(const el of nodes.slice(-1500)){
@@ -49,12 +49,25 @@ READ = """
 
 
 ADVANCE = """
-(() => {
+(stale => {
  const list=document.querySelector('bili-comments')?.shadowRoot
- const nodes=list?.querySelectorAll('bili-comment-thread-renderer')
- const next=list?.querySelector('#continuations .trigger') || nodes?.[nodes.length-1]
+ if(!list || list.querySelector('#limit-mask')?.getClientRects().length) return
+ const nodes=list.querySelectorAll('bili-comment-thread-renderer')
+ const trigger=list.querySelector('#continuations .trigger')
+ // Re-enter the lazy loader if the first scroll preceded layout or image loading.
+ if(stale===3 || stale===8) {
+    window.scrollBy({top:-window.innerHeight*1.5,behavior:'instant'})
+    return
+ }
+ const next=trigger || nodes[nodes.length-1]
  next?.scrollIntoView({block:'center',behavior:'instant'})
-})()
+ if(!trigger && stale===1 && list.textContent.includes('展开更多评论')) {
+    const more=[...list.querySelectorAll('button,[role=button],bili-button,#expand,.expand')]
+      .find(el=>el.getClientRects().length && !el.closest('#contents') &&
+           ['展开更多评论','展开'].includes(el.innerText?.trim()))
+    more?.click()
+ }
+})
 """
 
 
@@ -260,7 +273,7 @@ class VideoSession(QObject):
             if reason:
                 self.finish(view, reason)
             else:
-                view.page().runJavaScript(ADVANCE)
+                view.page().runJavaScript(f"{ADVANCE}({self.pool.stale})")
         except Exception as exc:
             self.finish(view, error=exc)
 

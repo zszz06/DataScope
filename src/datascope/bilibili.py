@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
+from .sampling import Groups
 from .sources import MAX_BYTES, extract_json, normalize, read_payload
 
 API = "https://api.bilibili.com/x/v2/reply"
@@ -242,14 +243,32 @@ def fetch_replies(url, thread):
     return parse_replies(_request(url, API, params), thread)
 
 
-def expand_pool(url, thread, rows, *, budget=12):
+def expand_pool(url, thread, rows, *, budget=12, reply_goal=None, fill_to=None, keep_partial=False):
     """Round-robin across available public root threads with a per-run page budget."""
     roots = [r["id"] for r in rows if r["parent"] == "0" and r.get("replyCount") != 0]
     queue = deque((root, 1) for root in roots)
     seen = {str(r["id"]): r for r in rows}
+    groups = Groups()
+    primary = set()
+    if reply_goal is not None:
+        for row in seen.values():
+            item = normalize(row)
+            if item:
+                group = groups.add(item)
+                if item["parent"] == "0":
+                    primary.add(group)
+    if fill_to is not None and reply_goal is not None:
+        reply_goal = max(reply_goal, fill_to - len(primary))
+    warning = ""
     pages = 0
     started = time.monotonic()
+
+    def enough():
+        return reply_goal is not None and len(groups.members) - len(primary) >= reply_goal
+
     while queue and pages < budget and time.monotonic() - started < max(30, 2 * budget):
+        if enough():
+            break
         root, pn = queue.popleft()
         params = {"type": thread["type"], "oid": thread["oid"], "root": root, "pn": pn, "ps": 20}
         time.sleep(0.6)
@@ -267,18 +286,31 @@ def expand_pool(url, thread, rows, *, budget=12):
             ):
                 raise ValueError("回复分页与目标不符")
             children, _ = parse_replies(payload, thread, children=True, allow_empty=True)
-        except AccessDenied:
-            raise
+        except AccessDenied as exc:
+            if not keep_partial:
+                raise
+            warning = str(exc)
+            break
         except ValueError as exc:
             raise ValueError("展开楼中楼已停止，可取消展开后重新预览。" + str(exc)) from exc
         before = len(seen)
         for r in children:
-            seen.setdefault(str(r["id"]), r)
+            if str(r["id"]) not in seen:
+                seen[str(r["id"])] = r
+                if reply_goal is not None and (item := normalize(r)):
+                    groups.add(item)
         if pn * (page.get("size") or 20) < (page.get("count") or 0) and (
             pn == 1 or len(seen) > before
         ):
             queue.append((root, pn + 1))
-    return list(seen.values()), {"pages": pages, "limited": bool(queue), "roots": len(roots)}
+    meta = {
+        "pages": pages,
+        "limited": bool(queue) and not warning and not enough(),
+        "roots": len(roots),
+    }
+    if warning:
+        meta["warning"] = warning
+    return list(seen.values()), meta
 
 
 def page_budget(limit, baseline):
@@ -379,24 +411,28 @@ def collect_bili(url, thread, settings, fetch, expand_replies, *, video_fetch=No
         raise ValueError("视频与评论区信息不匹配，请重新创建任务。")
     rows, total = fetch(url, thread)
     info = {"thread": thread, "total": total}
-    if settings.get("widen"):
-        rows, info["rootScan"] = widen_roots(
-            url, thread, rows, budget=page_budget(settings.get("limit"), 10)
-        )
-    if settings.get("expand") and settings.get("rootPct") != 100:
-        rows, info["expansion"] = expand_replies(
-            url, thread, rows, budget=page_budget(settings.get("limit"), 12)
-        )
-    if settings.get("supplement"):
-        rows, info["localRoots"] = supplement_roots(rows, settings["supplement"], thread)
-    if (
-        video_fetch
-        and url.startswith(VIDEO)
-        and settings.get("widen")
-        and settings.get("rootPct") != 0
-    ):
+    limit = settings.get("limit")
+    pct = settings.get("rootPct")
+    auto = video_fetch and url.startswith(VIDEO) and settings.get("widen") and pct != 0
+    # Load primary comments before spending the request budget on nested replies.
+    scan = None
+    if auto:
         extra, scan = video_fetch(thread, settings, rows)
         if scan:
             info["videoPage"] = scan
         rows = [*rows, *extra]
+    if settings.get("widen") and (not auto or (scan and not scan.get("roots"))):
+        rows, info["rootScan"] = widen_roots(url, thread, rows, budget=page_budget(limit, 10))
+    if settings.get("expand") and pct != 100:
+        params = {"budget": page_budget(limit, 12)}
+        if scan and scan.get("roots"):
+            params["keep_partial"] = True
+            if limit and pct is not None:
+                target = (limit * pct + 50) // 100
+                params["reply_goal"] = limit - target
+                if settings.get("fill"):
+                    params["fill_to"] = limit
+        rows, info["expansion"] = expand_replies(url, thread, rows, **params)
+    if settings.get("supplement"):
+        rows, info["localRoots"] = supplement_roots(rows, settings["supplement"], thread)
     return rows, info

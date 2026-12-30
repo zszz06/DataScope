@@ -16,15 +16,16 @@ function preview(a, type) {
 
 function studio() {
     let a = scoped();
-    return header('图表工作室', scope()) + tabs(['制作图表', '已保存图表']) + (tab === 1 ? panel('我的图表', s.charts.map((c, i) => `<div class="row">${tile(chartNames[chartTypes.indexOf(c.type)])}<div class="grow"><b>${esc(c.name)}</b><small>${c.type} · ${c.range} 天 · ${c.ids?'选定样本':c.src===-1?'全部任务':esc(s.tasks[c.src]?.name||'全部任务')}</small></div>${B('打开','FolderOpen',`openChart(${i})`)}${ib('Trash2',`s.charts.splice(${i},1);persistCharts();render()`,'移除配置')}</div>`).join('') || empty('还没有保存的图表')) : `<div class="cols">${panel(esc(chartName||tool),preview(a,tool),pill(N(a.length)+' 条'))}${panel('图表设置',`<div class="form"><label>图表名称<input id="chartName" placeholder="${tool}" maxlength="48" value="${esc(chartName)}" oninput="chartName=this.value;document.querySelector('.cols h2').textContent=chartName||tool"></label><label>图表类型${select('ctype',chartTypes,tool,'tool=this.value;render()')}</label>${B('保存图表配置','Save','saveChart()','primary','id="saveChart"')}${B('下载图表 HTML','Download','exportChart()')}<small>图表配置可以重新打开，按当前数据重新计算。下载文件为静态快照。</small></div>`)}</div>`)
+    return header('图表工作室', scope()) + tabs(['制作图表', '已保存图表']) + (tab === 1 ? panel('我的图表', s.charts.map((c, i) => `<div class="row">${tile(chartNames[chartTypes.indexOf(c.type)])}<div class="grow"><b>${esc(c.name)}</b><small>${c.type} · ${c.latest?'最新批次':c.range+' 天'} · ${c.ids?'选定样本':c.src===-1?'全部任务':esc(s.tasks[c.src]?.name||'全部任务')}</small></div>${B('打开','FolderOpen',`openChart(${i})`)}${ib('Trash2',`s.charts.splice(${i},1);persistCharts();render()`,'移除配置')}</div>`).join('') || empty('还没有保存的图表')) : `<div class="cols">${panel(esc(chartName||tool),preview(a,tool),pill(N(a.length)+' 条'))}${panel('图表设置',`<div class="form"><label>图表名称<input id="chartName" placeholder="${tool}" maxlength="48" value="${esc(chartName)}" oninput="chartName=this.value;document.querySelector('.cols h2').textContent=chartName||tool"></label><label>图表类型${select('ctype',chartTypes,tool,'tool=this.value;render()')}</label>${B('保存图表配置','Save','saveChart()','primary','id="saveChart"')}${B('下载图表 HTML','Download','exportChart()')}<small>图表配置可以重新打开，按当前数据重新计算。下载文件为静态快照。</small></div>`)}</div>`)
 }
 
 function saveChart() {
     s.charts.unshift({
         name: chartName || tool,
         type: tool,
-        src,
+        src:liveTask()?.id??src,
         range,
+        latest:!!liveTask(),
         ids: focusIds
     });
     saveState('charts');
@@ -38,6 +39,7 @@ function openChart(i) {
     src = c.src;
     range = c.range;
     focusIds = c.ids;
+    followLatest = !!c.latest;
     setTab(0)
 }
 
@@ -53,7 +55,7 @@ function buildReport() {
     let t = topics(a),
         c = count(a, 'e', 4),
         name = src === -1 ? '评论风向分析' : s.tasks[src].name + ' · 风向分析';
-    let content = `# ${name}\n\nDataScope · 统计快照 · ${focusIds?'自选样本':day(1-range)+' 至 '+day(0)} · 共 ${N(a.length)} 条\n\n## 情感分布\n\n${c.map((n,i)=>emo[i]+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n## 主要讨论话题\n\n${t.map(([name,n])=>name+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n${weightedReport(a)}\n\n## 分话题原评\n\n${t.slice(0,4).map(([name,n,i])=>name+'\n'+reps(a.filter(r=>r.t===i)).slice(0,2).map(r=>'「'+r.text+'」').join('\n')).join('\n\n')}\n\n## 样本说明\n\n除加权风向外，按样本条数统计。情感及话题来自本地算法或导入标签，结果供复核。`
+    let content = `# ${name}\n\nDataScope · 统计快照 · ${focusIds?'自选样本':liveTask()?'采集批次 '+liveTask().capture.at:day(1-range)+' 至 '+day(0)} · 共 ${N(a.length)} 条\n\n## 情感分布\n\n${c.map((n,i)=>emo[i]+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n## 主要讨论话题\n\n${t.map(([name,n])=>name+'　'+N(n)+' 条，'+pct(n,a.length)).join('\n')}\n\n${weightedReport(a)}\n\n## 分话题原评\n\n${t.slice(0,4).map(([name,n,i])=>name+'\n'+reps(a.filter(r=>r.t===i)).slice(0,2).map(r=>'「'+r.text+'」').join('\n')).join('\n\n')}\n\n## 样本说明\n\n除加权风向外，按样本条数统计。情感及话题来自本地算法或导入标签，结果供复核。`
     s.reports.unshift({
         name,
         content

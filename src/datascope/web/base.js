@@ -44,6 +44,7 @@ let s = null,
     src = -1,
     sel = new Set(),
     focusIds = null,
+    followLatest = true,
     toastTimer, config = {},
     tool = '趋势折线图',
     aiMsg = '',
@@ -76,10 +77,38 @@ const I = (n, z = 17) => `<svg class="ic" width="${z}" height="${z}" viewBox="0 
         [-1, '全部任务'], ...s.tasks.map(t => [t.id, t.name])
     ],
     srcSel = () => select('src', srcOpts(), src, 'src=+this.value;render()', '采集任务'),
-    scope = () => focusIds ? `${pill('选中 '+focusIds.size+' 条')}${B('清除选择','X','focusIds=null;render()')}` : srcSel() + rangeSel(),
+
     addBtn = () => B('新建采集', 'Plus', 'newTask()', 'primary')
 
+// A live analysis resolves the task again after every sync, even if its count is unchanged.
+function scopeTask(){
+    const task=src>=0?s.tasks[src]:s.tasks.length===1?s.tasks[0]:null
+    return task?.capture?task:null
+}
+
+function liveTask(){
+    return !focusIds && followLatest && view>=3 && view<=8 ? scopeTask() : null
+}
+
+function scope(){
+    if(focusIds) return pill('自选 '+N(scoped().length)+' 条')+B('清除选择','X','focusIds=null;render()')
+    const task=liveTask()
+    if(task) return (s.tasks.length>1?srcSel():'')+pill('最新批次 · '+N(scoped().length)+' 条')+
+        `<small>采集于 ${esc(task.capture.at.slice(5,19).replace('T',' '))}</small>`+
+        B('按时间筛选','SlidersHorizontal','setFollow(false)')
+    return srcSel()+rangeSel()+(scopeTask()?B('最新批次','RefreshCw','setFollow(true)'):'')
+}
+
+function setFollow(on){
+    followLatest=on
+    topic=opinion=-1
+    render()
+}
+
 function scoped(prev = 0) {
+    const task=liveTask()
+    if(task) return prev?[]:resultRows(task)
+
     let base = s.db.filter(r => !r.bin && (focusIds ? focusIds.has(r.id) : src < 0 || r.src === src));
     if (focusIds) return base;
     return base.filter(r => r.d === null ? !prev : r.d > -range * (prev + 1) && r.d <= -range * prev)

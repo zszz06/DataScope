@@ -203,6 +203,7 @@ class Service:
                 "sample": info["sample"],
                 "rootScan": info.get("rootScan"),
                 "videoPage": info.get("videoPage"),
+                "warning": info.get("expansion", {}).get("warning"),
                 "reused": bool(p.get("ticket")),
                 "examples": [r["text"][:180] for r in rows[:5]],
             }
@@ -308,6 +309,8 @@ class Service:
             return db.versions(p["id"])
         if op == "refresh":
             return db.refresh(p["id"], p.get("sampling"), video_fetch=self.video_fetch)
+        if op == "revision":
+            return db.revision()
         if op == "tick":
             return db.run_due(self.video_fetch)
         if op == "save" and p["key"] == "cloudIgnore":

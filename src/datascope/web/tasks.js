@@ -119,7 +119,8 @@ function resultRows(task) {
 
 function analyzeResult(id) {
     src = id
-    focusIds = new Set(resultRows(s.tasks[id]).map(r => r.id))
+    focusIds=null
+    followLatest=true
     go(4)
 }
 
@@ -132,7 +133,7 @@ function resultView(t) {
         (a.length ? B('分析本次样本','ChartColumnBig',`analyzeResult(${t.id})`,'primary') : '')
     const notice = web ? (scanSummary(c.rootScan)+
         autoSummary(c.videoPage)+(c.localRoots?`文件补充 ${c.localRoots} 条。 `:'')+(c.expansion ?
-        `读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。仅在可见候选中抽样，不能代表全部评论。` :
+        `读取 ${N(c.expansion.pages)} 页公开回复${c.expansion.limited?'（已达本次读取上限）':''}。${esc(c.expansion.warning||"")}仅在可见候选中抽样，不能代表全部评论。` :
         '未额外展开楼中楼，仅代表可见候选。')) : t.type==='网页' ? '仅从本次网页匹配到的非空正文中取样。' : '本批样本来自导入文件。'
     const metrics = stat('实际采集',N(c.count),`新增 ${N(c.added)} · 更新 ${N(c.updated)}`) +
         (web ? stat('一级评论',N(c.count-c.replies),'本批选中') + stat('楼中楼',N(c.replies),c.expansion?'抽中回复':'随附回复') +

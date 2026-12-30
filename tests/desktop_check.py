@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from datascope.app import QApplication, QTimer, Window
 from datascope.service import Service
-from datascope.video_reader import READ
+from datascope.video_reader import ADVANCE, READ
 
 SCRIPT = """
 (async () => {
@@ -25,8 +25,18 @@ SCRIPT = """
     const out=JSON.parse(readPage())
     if(out.length!==1 || out[0].rpid_str!==root.data.rpid_str || out[0].member || out[0].replies.length!==1)
         throw Error('Video page extraction')
+    const expand=document.createElement('button')
+    expand.innerText='展开更多评论'
+    let clicks=0
+    expand.onclick=()=>clicks++
+    feed.append(expand)
+    const advance=__ADVANCE__
+    advance(1)
+    if(clicks!==1) throw Error('Missing continuation button')
     feed.insertBefore(Object.assign(document.createElement('div'),{id:'limit-mask',innerText:'登录'}),feed.firstChild)
     if(readPage()!=='login') throw Error('Login limit')
+    advance(1)
+    if(clicks!==1) throw Error('Clicked under login mask')
     fixture.remove()
     go(1)
     newTask(0)
@@ -180,6 +190,24 @@ SCRIPT = """
     const totals=weightedBreakdown(scoped())
     if(totals.total!==3 || totals.originals!==5 || totals.emotions[0]!==2 || !weightedReport(scoped()).includes('66.7%'))
         throw Error('Weighted totals')
+    const initialRevision=s.revision
+    go(6)
+    saveChart()
+    go(4,3)
+    await runTask(resultId,true)
+    if(s.revision<=initialRevision || s.revision!==await rpc('revision') || scoped().length!==2
+        || scoped().some(r=>r.id===first.id) || !scoped().some(r=>r.text==='比赛非常精彩')
+        || !$('main').innerText.includes('最新批次') || view!==4 || tab!==3)
+        throw Error('Live sample stale after refresh')
+    setFollow(false)
+    if(liveTask() || scoped().length!==3) throw Error('Date filter missing')
+    go(6)
+    openChart(0)
+    if(!liveTask() || scoped().length!==2) throw Error('Saved chart lost current batch')
+    focusIds=new Set([first.id])
+    await sync()
+    if(scoped().length!==1 || scoped()[0].id!==first.id) throw Error('Manual selection lost')
+    focusIds=null
     go(1)
     if (sourceLine({url:'javascript:alert(1)'}) || sourceLine({url:'file:///C:/example.csv'})) throw Error('Unsafe source link')
     if (!document.querySelector('.folder-row .source-open') || document.querySelector('.folder-row .source-line').dataset.url!=='https://example.org/') throw Error('Task link')
@@ -243,7 +271,9 @@ def main():
 
         def start(ok):
             if ok:
-                w.page().runJavaScript(SCRIPT.replace("__READ__", READ.strip()))
+                w.page().runJavaScript(
+                    SCRIPT.replace("__READ__", READ.strip()).replace("__ADVANCE__", ADVANCE.strip())
+                )
                 poll()
             else:
                 QTimer.singleShot(300, ready)
@@ -256,19 +286,23 @@ def main():
         rows = [{"text": "<img src=x>正文很好看"}] * 4 + [{"text": "第二条"}]
         with (
             patch("datascope.service.fetch", return_value=rows) as fetch,
+            patch(
+                "datascope.store.fetch", return_value=[{"text": "比赛非常精彩"}, {"text": "第二条"}]
+            ) as refresh,
             patch("datascope.app.QDesktopServices.openUrl", return_value=True) as opened,
             patch("datascope.app.QApplication.clipboard") as clipboard,
         ):
             status = app.exec()
             if not status:
                 fetch.assert_called_once()
+                refresh.assert_called_once()
                 opened.assert_called_once()
                 assert opened.call_args.args[0].toString() == "https://example.org/"
                 clipboard.return_value.setText.assert_called_once_with("https://example.org/")
         w.bridge.executor.shutdown()
         if not status:
             active = Service(base)
-            assert len(active.store.snapshot()["db"]) == 2
+            assert len(active.store.snapshot()["db"]) == 3
             assert len(active.library.list()) == 1
             active.call("workspace", {"mode": "open", "path": str(base / "我的数据")})
             state = active.store.snapshot()

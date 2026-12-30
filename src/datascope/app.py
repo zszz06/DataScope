@@ -69,6 +69,8 @@ class Bridge(QObject):
         self.service.video_fetch = self.videos.fetch
 
     def poll(self):
+        if self.videos.dialog:
+            return
         if self.job is None or self.job.done():
             self.job = self.executor.submit(self.monitor_once)
 

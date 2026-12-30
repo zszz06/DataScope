@@ -85,9 +85,9 @@ def test_automatic_dedupe_and_idle():
     r = dict(oid=42, type=1, rpid=1, content={"message": "同一评论"})
     batch = json.dumps([r, dict(r, rpid=2)])
     assert pool.consume(batch) is None and pool.counts == (1, 0)
-    for _ in range(4):
+    for _ in range(11):
         assert pool.consume(batch) is None
-    assert pool.consume(batch) == "没有更多可见评论"
+    assert pool.consume(batch) == "连续等待未加载新评论"
     with pytest.raises(ValueError, match="不匹配"):
         pool.consume(json.dumps([dict(r, oid=52)]))
 
@@ -203,3 +203,73 @@ def test_existing_workspace_baseline_is_imported_once(tmp_path, monkeypatch):
         assert len(snap["observations"]) == 1
         assert snap["observations"][0]["roots"] == 4
         assert snap["observations"][0]["origin"] == "历史批次"
+
+
+def test_large_video_recovers_after_stalled_first_batch(monkeypatch):
+    monkeypatch.setattr(api.time, "sleep", lambda _: None)
+    order = []
+    settings = dict(limit=300, rootPct=70, widen=True, expand=True, fill=True)
+
+    def automatic(thread, options, initial):
+        order.append("video")
+        pool = VideoPool(thread, options, initial)
+        for n in [21] * 7 + list(range(41, 242, 20)):
+            batch = [
+                dict(oid=42, type=1, rpid=i, rcount=20, content={"message": f"第{i}个观点"})
+                for i in range(1, n + 1)
+            ]
+            reason = pool.consume(json.dumps(batch))
+            if reason:
+                assert pool.counts == (241, 0)
+                return pool.report(reason)
+        pytest.fail("Missing handoff to replies")
+
+    def replies(url, endpoint, params):
+        assert endpoint.endswith("/reply")
+        order.append("expand")
+        root = int(params["root"])
+        items = [
+            dict(
+                oid=42,
+                type=1,
+                rpid=root * 1000 + i,
+                root=root,
+                content={"message": f"答复{root}-{i}"},
+            )
+            for i in range(20)
+        ]
+        return dict(code=0, data=dict(replies=items, page=dict(num=1)))
+
+    monkeypatch.setattr(api, "_request", replies)
+    rows, info = api.collect_bili(
+        URL,
+        THREAD,
+        settings,
+        lambda *_: (roots(1, 5), 1432),
+        api.expand_pool,
+        video_fetch=automatic,
+    )
+    assert order == ["video"] + ["expand"] * 5
+    assert info["videoPage"]["pages"] == 12
+    assert len(rows) == 341
+    from datascope.sampling import sample
+
+    selected, details = sample(rows, 300, root_pct=70, fill=True)
+    assert len(selected) == 300
+    assert (details["sample"]["selectedRoots"], details["sample"]["selectedReplies"]) == (210, 90)
+
+
+def test_blocked_reply_page_keeps_validated_roots_and_pauses(tmp_path, monkeypatch):
+    s = setup_video(tmp_path, monkeypatch, roots(1, 5))
+    s.video_fetch = lambda *_: (roots(5, 15), dict(roots=10, pages=1))
+    monkeypatch.setattr(api.time, "sleep", lambda _: None)
+    monkeypatch.setattr(api, "_request", lambda *_: dict(code=-352))
+    settings = dict(limit=10, rootPct=70, widen=True, expand=True, fill=True)
+    s.call("refresh", dict(id=0, sampling=settings))
+    task = s.store.snapshot()["tasks"][0]
+    assert task["paused"] and task["capture"]["expansion"]["warning"]
+    assert task["capture"]["sample"]["selectedRoots"] == 10
+    s.video_fetch = lambda *_: (roots(5, 7), dict(roots=2, pages=1, reason="连续等待未加载新评论"))
+    with pytest.raises(ValueError, match="保留上批"):
+        s.call("refresh", dict(id=0))
+    assert s.store.snapshot()["tasks"][0]["capture"] == task["capture"]

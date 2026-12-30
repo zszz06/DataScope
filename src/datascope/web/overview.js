@@ -1,6 +1,6 @@
 let homeChart = false
 const dayLabels = n => idx(n).map(i => day(i - n + 1)),
-    dates = () => focusIds ? 60 : range
+    dates = () => focusIds || liveTask() ? 60 : range
 
 function change(a, b) {
     let r = (a - b) / b;
@@ -29,8 +29,8 @@ function topicDetails(i) {
 }
 
 function drill(e = -1, t = -1) {
-    let ids = focusIds,
-        range0 = dates(),
+    let ids = liveTask() ? new Set(scoped().map(r=>r.id)) : focusIds,
+        range0 = liveTask()?0:dates(),
         task = src;
     go(2);
     df.e = e;

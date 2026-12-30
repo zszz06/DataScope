@@ -37,6 +37,11 @@ async function sync() {
         $('main').innerHTML = `<div class="panel blank"><h2>原工作区无法访问</h2><p>${esc(config.workspace)}</p>${spaceButtons()}</div>${taskFolders()}`;
         return
     }
+    if(s?.revision!==state.data.revision) {
+        topic=opinion=-1
+        resultFilter='全部'
+        resultPage=0
+    }
     s = state.data;
     subjects.splice(0, subjects.length, ...s.labels.map(esc));
     reference.today = Date.parse(s.date)
@@ -66,6 +71,15 @@ new QWebChannel(qt.webChannelTransport, async channel => {
     else if (bridge.openCloud && s) go(4,3)
     else if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
     window.smokeReady = true
+    // Other windows can refresh the same workspace. Read only its batch revision while idle.
+    async function checkCapture(){
+        if(!s || pending.size || document.hidden || $('pop').open || view<3 || view>8) return
+        const current=s
+        const revision=await rpc('revision')
+        if(current===s && revision!==s.revision) await sync()
+    }
+    window.addEventListener('focus',checkCapture)
+    setInterval(checkCapture,5000)
     bridge.monitored.connect(async () => {
         const dialog=$('interval')
         const before=dialog?.value
@@ -365,7 +379,7 @@ async function submitTask(preview, reuse=false) {
             $('webPreview').innerHTML = `${video?`<div class="quota-line"><b>B 站视频 · ${esc(video)}</b><br>${esc(res.thread.title)}</div>`:''}
                 <b>采集样本 ${N(res.count)} 条${res.total==null?'':'　·　平台显示 '+N(res.total)+' 条'}</b>
                 ${samplingSummary(res.sample,res.count)}
-                <div>${scanSummary(res.rootScan)}${autoSummary(res.videoPage)}${res.reused?'已复用本批候选，未重新联网。':''}</div>
+                <div>${scanSummary(res.rootScan)}${autoSummary(res.videoPage)}${esc(res.warning||"")}${res.reused?'已复用本批候选，未重新联网。':''}</div>
                 ${res.thread && fillCapacity(res.sample)?B('用本批候选补至 '+N(fillCapacity(res.sample))+' 条','','previewByCount()','link'):''}
                 <div>预览前 ${res.examples.length} 条，首次读取后 5 分钟内可保存</div>
                 ${res.examples.map((x,i)=>`<p>${i+1}. ${esc(x)}</p>`).join('')}`
@@ -549,6 +563,7 @@ async function switchTask(index) {
 }
 
 function resetWorkspaceView() {
+    followLatest=true
     view=tab=0
     src=-1
     focusIds=null

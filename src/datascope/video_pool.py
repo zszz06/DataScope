@@ -21,6 +21,8 @@ class VideoPool:
         self.stale = 0
         self.limit = settings.get("limit")
         self.pct = settings.get("rootPct")
+        self.can_expand = False
+        self.expand = settings.get("expand", False)
         self.buffer = settings.get("mode", "random") == "random"
         self.max_pages = min(60, max(10, ((self.limit or 1000) + 14) // 15 + 3))
         for row in initial:
@@ -36,6 +38,7 @@ class VideoPool:
         index = self.groups.add(item)
         if item["parent"] == "0":
             self.roots.add(index)
+            self.can_expand |= row.get("replyCount") != 0
         else:
             self.children.add(index)
 
@@ -54,7 +57,10 @@ class VideoPool:
         # Offer the sampler a wider range of primary comments when possible.
         margin = min(20, (roots + 9) // 10) if buffer and self.buffer else 0
         a, b = self.counts
-        return a >= roots + margin and b >= replies
+        if a < roots + margin:
+            return False
+        # Read further replies from thread pages once primary coverage is sufficient.
+        return b >= replies or (buffer and self.expand and self.can_expand and roots > 0)
 
     def consume(self, raw):
         if not isinstance(raw, str) or len(raw.encode()) > MAX_BYTES:
@@ -80,11 +86,11 @@ class VideoPool:
         else:
             self.stale += 1
         if self.enough(buffer=True):
-            return "达到配额"
+            return "达到配额" if self.enough() else "一级已足，继续展开回复"
         if self.pages >= self.max_pages:
             return "分页上限"
-        if self.stale >= 5:
-            return "没有更多可见评论"
+        if self.stale >= 12:
+            return "连续等待未加载新评论"
         return None
 
     def report(self, reason):

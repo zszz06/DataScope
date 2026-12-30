@@ -218,6 +218,12 @@ class Store:
                         ),
                     )
                 msg = f"采集 {len(keys)} 条，" + msg
+                if warning := info.get("expansion", {}).get("warning"):
+                    msg += "。" + warning
+                    if db.execute(
+                        "UPDATE tasks SET paused=1 WHERE id=? AND freq>0", (ident,)
+                    ).rowcount:
+                        msg += "（监控已暂停）"
                 if "sample" in info:
                     stats = info["sample"]
                     msg += f"，另合并 {stats['merged']} 条相似评论"
@@ -309,7 +315,20 @@ class Store:
                     raise AccessDenied("登录会话已失效，请点击“登录并自动采集”。")
                 if scan.get("reason") == "没有更多可见评论" and not scan.get("pages"):
                     raise ValueError("未读到新分页，保留上批数据。")
-            data, details = sample(data, limit, mode, root_pct=pct, fill=fill)
+            warning = info.get("expansion", {}).get("warning")
+            try:
+                data, details = sample(data, limit, mode, root_pct=pct, fill=fill)
+            except ValueError as exc:
+                if warning:
+                    raise AccessDenied(warning + str(exc)) from exc
+                raise
+            if scan.get("reason") == "连续等待未加载新评论" and sampling is None:
+                stats = details["sample"]
+                last = old.get("sample", {})
+                if stats.get("selectedRoots", 0) < last.get("selectedRoots", 0):
+                    if warning:
+                        raise AccessDenied(warning + "一级评论少于上批，已保留上批数据。")
+                    raise ValueError("自动翻页中断，一级评论少于上批，已保留上批数据。")
             if thread:
                 details["sample"].update(
                     {k: settings.get(k) for k in ("expand", "widen", "supplement")}
@@ -381,8 +400,18 @@ class Store:
                 (key, json.dumps(value, ensure_ascii=False)),
             )
 
+    @staticmethod
+    def batch_revision(db):
+        return db.execute("SELECT coalesce(max(rowid),0) FROM observations").fetchone()[0]
+
+    def revision(self):
+        with self.connect() as db:
+            return self.batch_revision(db)
+
     def snapshot(self):
         with self.connect() as db:
+            db.execute("BEGIN")
+            revision = self.batch_revision(db)
             tasks = [dict(t) for t in db.execute("SELECT * FROM tasks ORDER BY id")]
             captures = {
                 r[0]: json.loads(r[1]) for r in db.execute("SELECT task,info FROM captures")
@@ -432,6 +461,7 @@ class Store:
             "db": rows,
             "logs": logs,
             "observations": observations,
+            "revision": revision,
             "labels": labels,
             "date": ref.isoformat(),
             "cloudIgnore": state.get("cloudIgnore", []),
