@@ -30,8 +30,11 @@ async function sync(beforeRender) {
     account=await rpc('biliState')
     let state = await rpc('get')
     if (s && state.data && s.path!==state.data.path) resetWorkspaceView()
+    if(config.taskRoot!==state.config.taskRoot) chosenProjects.clear()
     config = state.config
     taskLibrary=state.library||[]
+    const knownFolders=new Set(selectableProjects().map(t=>t.folder))
+    for(const folder of chosenProjects) if(!knownFolders.has(folder)) chosenProjects.delete(folder)
     if (!state.data) {
         s=null
         $('main').innerHTML = `<div class="panel blank"><h2>原工作区无法访问</h2><p>${esc(config.workspace)}</p>${spaceButtons()}</div>${taskFolders()}`;
@@ -573,13 +576,15 @@ function taskFolders() {
         const current=ids.some(i=>taskLibrary[i].active)
         const rows=ids.map(i=>{
             const t=taskLibrary[i]
-            return `<div class="folder-row ${t.active?'current':''}" onclick="if(!event.target.closest('button'))switchTask(${i})">
+            return `<div class="folder-row ${t.active?'current':''}" onclick="if(!event.target.closest('button,input,label'))switchTask(${i})">
+            ${t.type==='旧工作区'?'':`<input type="checkbox" aria-label="选择项目 ${esc(t.name)}" data-folder="${esc(t.folder)}" onchange="markProjects(this)">`}
             ${taskArt(t,tile(sourceURL(t)?'Globe':'Database'))}<div class="grow"><button class="bare folder-title" onclick="switchTask(${i})"><span class="ellipsis">${esc(t.name)}</span></button>
             <small class="ellipsis">${t.url.includes('/video/')?'B 站视频':sourceIdentity(t.url).startsWith('opus:')?'B 站动态':esc(t.type)}　·　累计 ${N(t.count)} 条${t.folder.split('/').pop()!==t.name?'　·　'+esc(t.folder.split('/').pop()):''}</small>${sourceLine(t)}</div>
             ${t.active?pill('当前'):''}${t.type==='旧工作区'?'':B('管理','',`manageProject(${i})`,'link','data-project title="管理项目"')}${ib('ChevronRight',`switchTask(${i})`,'打开任务')}</div>`
         }).join('')
         const first=ids[0]
         return `<section class="task-group"><div class="group-head">
+            ${ids.some(i=>taskLibrary[i].type!=='旧工作区')?`<input type="checkbox" data-project-set data-group="${esc(name)}" aria-label="全选分组 ${esc(name||'未分组')}" onchange="markProjects(this)">`:''}
             <button class="group-toggle ghost" aria-expanded="${current||groups.size===1}" onclick="toggleGroup(this)">
             ${I('ChevronRight',14)}${I('FolderOpen')}<b class="ellipsis">${esc(name||'未分组')}</b>${pill(ids.length+' 个任务')}</button>
             ${B('打开目录','',`rpc('openFolder',{root:true,group:taskLibrary[${first}].group})`,'link')}
@@ -589,6 +594,7 @@ function taskFolders() {
     return `<div class="stack">
         <div class="between"><b>项目总目录</b><div class="tools">${B('项目回收站','Trash2','projectTrash()','link','data-trash')}${B('打开目录','FolderOpen',"rpc('openFolder',{root:true})",'link')}${B('更改目录','','chooseFolder(\'root\')','link')}</div></div>
         <div class="mono">${esc(config.taskRoot)}</div>
+        ${projectToolbar()}
         <div class="folder-list">${list||empty('新任务将在此目录下创建独立文件夹')}</div>
         <small>切换后仅当前工作区的定时采集继续运行。更改总目录不会移动原有文件。</small></div>`
 }

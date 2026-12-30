@@ -128,8 +128,8 @@ function cloud(a, words=keywords(a)) {
 }
 
 function editCloudIgnore() {
-    modal('词云忽略词',`<div class="form">
-        <p class="sub">自动过滤疑问词、语气词、表情代码和常见空泛用词。可在下方补充当前工作区要忽略的词，其他分析和原文不受影响。</p>
+    modal('话题与词云忽略词',`<div class="form">
+        <p class="sub">自动过滤“不是”“这么”等常用词、疑问词及表情代码。下方词表仅作用于当前项目的话题聚类和词云，不改动原评、情感判断或导入的话题标签。</p>
         <label>自定义忽略词<textarea rows="5" id="cloudIgnore" placeholder="用空格、逗号或换行分隔">${esc((s.cloudIgnore||[]).join(' '))}</textarea></label>
         <div class="between"><small>按完整词匹配，清空并保存即可恢复默认。</small>${B('清空','','$(\'cloudIgnore\').value=\'\'','link')}</div>
         <div class="warn" role="status"></div>
@@ -140,9 +140,9 @@ async function saveCloudIgnore() {
     const values=$('cloudIgnore').value.toLowerCase().split(/[\s,，、;；]+/).filter(Boolean)
     const value=[...new Set(values)]
     await rpc('save',{key:'cloudIgnore',value})
-    s.cloudIgnore=value
+    topic=opinion=-1
     closePop()
-    render()
+    await sync()
 }
 
 function cloudPanel(a) {
@@ -165,6 +165,7 @@ function insight() {
         sub = a.filter(r => r.t === selTopic)
     if (tab === 0) return title + opinionPanel(a) + `<div class="equal">${panel('评论情感',ring(a))}${panel('话题热度',bars(list,'topicDetails'))}</div>` + panel('不同话题中的情感占比', `<div class="flex leg">${emo.map((e,i)=>`<span>${dot(ec[i])}${e}</span>`).join('')}</div>${list.map(([name,n,i])=>`<div class="row click" onclick="topicDetails(${i})"><span style="min-width:70px">${name}</span><div class="grow flex" style="gap:2px">${count(a.filter(r=>r.t===i),'e',4).map((v,j)=>v?`<i data-tip="${emo[j]} ${pct(v,n)}" style="background:${ec[j]};flex:${v};height:13px;border-radius:3px"></i>`:'').join('')}</div><span style="min-width:70px;text-align:right">${N(n)} 条</span>${I('ChevronRight',14)}</div>`).join('')}`) + `<small>主题与情感按导入标签或本地算法估算。评论的情绪不等同于对某个观点的支持率。</small>`
     if (tab === 1 || tab === 2) {
+        title += '<div class="between"><small>按主题词和评价聚类，优先使用名词命名话题。</small>'+B('忽略词'+(s.cloudIgnore?.length?' ('+s.cloudIgnore.length+')':''),'SlidersHorizontal','editCloudIgnore()','link','id="topicIgnore"')+'</div>'
         let arr = tab === 1 ? sub : a.filter(r => (topic < 0 || r.t === topic) && (opinion < 0 || opinion === r.e))
         return title + `<div class="chips">${tab===2?B('全部话题','','topic=-1;render()',topic===-1?'on':''):''}${list.map(([name,n,i])=>B(name+' '+N(n),'',`topic=${i};render()`,(tab===1?selTopic:topic)===i?'on':'')).join('')}</div>` + (tab === 1 ? `<div class="cols">${panel('话题代表原评',comments(reps(arr).slice(0,3)),B('查看全部原文','ArrowRight',`drill(-1,${selTopic})`,'link'))}${panel('情感分布',ring(arr).replaceAll('drill(','topicDrill('))}</div>` : panel('代表性原评', comments(reps(arr)), select('op', [
             [-1, '全部情感'], ...emo.map((e, i) => [i, e])

@@ -214,3 +214,93 @@ def recover_or_purge(library, ident, *, purge):
                 pass
         return True
     raise ValueError("回收记录不存在或已变更。")
+
+
+def rollback_recycle(folder, names):
+    """Undo only this batch's move. A failed batch must not pause a running task."""
+    trash = folder / TRASH
+    pairs = [(trash / name, folder / name) for name in names]
+    transfer([*pairs, (trash / "project.db", folder / DATABASE)])
+    (trash / "receipt.meta").unlink()
+    trash.rmdir()
+
+
+def relocate(source, target):
+    """Move the project, leaving legacy launcher profiles at their stable --home path."""
+    if not os.path.lexists(source / ".client") and not os.path.lexists(target):
+        source.rename(target)
+        return
+    created = not target.exists()
+    if created:
+        target.mkdir()
+    elif not profile_only(target):
+        raise ValueError("目标文件夹已被占用，请重新选择分组。")
+    moved = []
+    try:
+        for file in list(source.iterdir()):
+            if file.name.lower() == ".client":
+                continue
+            dest = target / file.name
+            if os.path.lexists(dest):
+                raise ValueError("目标位置已有同名文件。")
+            file.rename(dest)
+            moved.append((file, dest))
+        if not os.path.lexists(source / ".client"):
+            source.rmdir()
+    except Exception:
+        for file, dest in reversed(moved):
+            dest.rename(file)
+        if created:
+            target.rmdir()
+        raise
+
+
+def profile_only(folder):
+    return (
+        folder.is_dir()
+        and not folder.is_symlink()
+        and not folder.is_junction()
+        and [p.name for p in folder.iterdir()] == [".client"]
+    )
+
+
+def move_plan(parent, folders):
+    """Resolve all destinations first. Group collisions never merge two databases."""
+    paths = {}
+    reserved = set(folders)
+    for source in folders:
+        if source.parent == parent:
+            continue
+        for i in range(1, 10001):
+            name = source.name if i == 1 else f"{source.name} ({i})"
+            target = parent / name
+            if target not in reserved and (not os.path.lexists(target) or profile_only(target)):
+                reserved.add(target)
+                paths[source] = target
+                break
+        else:
+            raise ValueError("目标分组同名项目过多，请更换分组。")
+    return paths
+
+
+def update_project(folder, old, name, *, reverse=False):
+    """Keep links to files stored in the moved project valid. External paths stay put."""
+    src, dest = (folder, old) if reverse else (old, folder)
+
+    def rebase(value):
+        if not value or old == folder:
+            return value
+        path = Path(value)
+        return str(dest / path.relative_to(src)) if path.is_relative_to(src) else value
+
+    path = folder / DATABASE
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+        ident, url = db.execute("SELECT id,url FROM tasks").fetchone()
+        db.execute("UPDATE tasks SET name=?,url=? WHERE id=?", (name, rebase(url), ident))
+        row = db.execute("SELECT info FROM captures WHERE task=?", (ident,)).fetchone()
+        if row:
+            capture = json.loads(row[0])
+            sample = capture.get("sample") or {}
+            if sample.get("supplement"):
+                sample["supplement"] = rebase(sample["supplement"])
+                db.execute("UPDATE captures SET info=? WHERE task=?", (json.dumps(capture), ident))

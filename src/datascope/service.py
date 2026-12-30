@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,16 @@ import httpx
 from . import __version__
 from .bilibili import SHORT, VIDEO, bili_url, collect_bili, expand_pool, fetch_replies, video_thread
 from .library import TaskLibrary
-from .projects import inspect_project, recover_or_purge, recycle, trash_list
+from .projects import (
+    inspect_project,
+    move_plan,
+    recover_or_purge,
+    recycle,
+    relocate,
+    rollback_recycle,
+    trash_list,
+    update_project,
+)
 from .sampling import options, sample, strata
 from .sources import CST, fetch, now
 from .store import Store
@@ -129,10 +139,15 @@ class Service:
         return TaskLibrary(self.config["taskRoot"])
 
     def activate(self, store):
+        old = self.config["workspace"]
+        self.config["workspace"] = str(store.folder)
+        try:
+            self.preferences()
+        except Exception:
+            self.config["workspace"] = old
+            raise
         self.store = store
         self.preview = None
-        self.config["workspace"] = str(store.folder)
-        self.preferences()
 
     def collect(self, p):
         group = p.get("group", "")
@@ -226,34 +241,90 @@ class Service:
         self.activate(workspace)
         return result
 
-    def remove_project(self, p):
+    def project_info(self, params):
+        self.project_preview = None
+        folders = params.get("folders", [params.get("folder")])
+        if (
+            not isinstance(folders, list)
+            or not folders
+            or not all(isinstance(f, str) for f in folders)
+            or len(folders) != len(set(folders))
+        ):
+            raise ValueError("请选择有效且不重复的项目。")
+        library = self.library
+        known = {item["folder"] for item in library.list()}
+        if not set(folders) <= known:
+            raise ValueError("项目不存在或已移动，请刷新后重试。")
+        details = {library.root / f: inspect_project(library.root / f) for f in folders}
+        ticket = uuid.uuid4().hex
+        self.project_preview = (ticket, details)
+        items = [
+            dict(data, folder=key, linked=sorted(data["linked"]), optional=sorted(data["optional"]))
+            for key, data in zip(folders, details.values(), strict=True)
+        ]
+        return (
+            dict(ticket=ticket, items=items)
+            if "folders" in params
+            else dict(items[0], ticket=ticket)
+        )
+
+    def confirm_projects(self, p):
         preview, self.project_preview = self.project_preview, None
         if not preview or preview[0] != p.get("ticket"):
-            raise ValueError("请重新确认需要删除的项目。")
-        _, relative, previous = preview
-        folder = self.library.resolve(relative)
-        if previous != inspect_project(folder):
-            raise ValueError("项目内容发生变化，请重新确认。")
-        active = self.store is not None and self.store.folder == folder
-        if active:
-            home = Store(self.base / "项目主页")
-            self.config["workspace"] = str(home.folder)
-            try:
-                self.preferences()
-            except Exception:
-                self.config["workspace"] = str(folder)
-                raise
-        try:
-            recycle(folder, previous, p.get("files", []))
-        except Exception:
+            raise ValueError("请重新确认需要操作的项目。")
+        entries = preview[1]
+        library = self.library
+        valid = {library.root / item["folder"] for item in library.list()}
+        for folder, previous in entries.items():
+            if folder not in valid or previous != inspect_project(folder):
+                raise ValueError("项目内容发生变化，请重新确认。")
+        return entries
+
+    def remove_project(self, p):
+        entries = self.confirm_projects(p)
+        if len(entries) > 1 and p.get("files"):
+            raise ValueError("批量删除只处理已关联文件。")
+        active = self.store and self.store.folder in entries
+        home = Store(self.base / "项目主页") if active else None
+        selected = p.get("files", [])
+        with ExitStack() as undo:
+            for folder, info in entries.items():
+                recycle(folder, info, selected)
+                undo.callback(rollback_recycle, folder, set(info["linked"]).union(selected))
             if active:
-                self.config["workspace"] = str(folder)
-                self.preferences()
-            raise
-        if active:
-            self.store = home
+                self.activate(home)
+            undo.pop_all()
         self.preview = None
         return True
+
+    def edit_projects(self, p):
+        entries = self.confirm_projects(p)
+        name = p.get("name")
+        if name is not None:
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120 or len(entries) != 1:
+                raise ValueError("请输入 1 至 120 个字符的项目名称。")
+            name = name.strip()
+        paths = {}
+        if "group" in p:
+            parent = self.library.destination(p["group"])
+            paths = move_plan(parent, entries)
+        with ExitStack() as undo:
+            if paths and not parent.exists():
+                parent.mkdir()
+                undo.callback(parent.rmdir)
+            for source, info in entries.items():
+                target = paths.get(source, source)
+                if source != target:
+                    relocate(source, target)
+                    undo.callback(relocate, target, source)
+                if source != target or name:
+                    update_project(target, source, name or info["name"])
+                    undo.callback(update_project, target, source, info["name"], reverse=True)
+            if self.store and self.store.folder in paths:
+                self.activate(Store(paths[self.store.folder]))
+            undo.pop_all()
+        self.preview = None
+        return len(paths)
 
     def call(self, op, p):
         db = self.store
@@ -264,16 +335,9 @@ class Service:
             self.preferences()
             return True
         if op == "projectInfo":
-            folder = self.library.resolve(p["folder"])
-            data = inspect_project(folder)
-            ticket = uuid.uuid4().hex
-            self.project_preview = (ticket, p["folder"], data)
-            return {
-                **data,
-                "linked": sorted(data["linked"]),
-                "optional": sorted(data["optional"]),
-                "ticket": ticket,
-            }
+            return self.project_info(p)
+        if op == "editProjects":
+            return self.edit_projects(p)
         if op == "removeProject":
             return self.remove_project(p)
         if op == "projectTrash":

@@ -1559,3 +1559,10 @@ body.mini {
 .project-list {max-height:52vh}
 .project-list .grow {min-width:0}
 button.danger {color:var(--red)}
+
+.project-toolbar {padding:0 12px;flex-wrap:wrap}
+.project-toolbar .push {margin-left:auto}
+.group-head input[data-project-set] {margin-left:8px}
+.project-summary+.project-summary {margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.project label:not(.line) {display:grid;gap:6px}
+.project input[hidden] {display:none}

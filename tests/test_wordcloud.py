@@ -46,3 +46,22 @@ def test_cloud_ignore_scope(tmp_path):
         first.call("save", {"key": "cloudIgnore", "value": "画面"})
     first.call("save", {"key": "cloudIgnore", "value": []})
     assert not first.store.snapshot()["cloudIgnore"]
+
+
+def test_topic_filters_and_negation(tmp_path):
+    from datascope.analysis import terms
+
+    assert not terms("不是 这么 就是 怎么 真的 难道 怎么会 [doge]")
+    assert terms("不是很好看") == ("不是很好看",)
+    s = Service(tmp_path / "app")
+    text = "不是 这么 指挥 [doge]"
+    s.store.ingest([{"text": text}], "任务", "test")
+    before = s.store.snapshot()
+    assert before["labels"] == ["指挥"]
+    s.call("save", {"key": "cloudIgnore", "value": ["指挥"]})
+    after = Service(s.base).store.snapshot()
+    assert after["labels"] == ["其他"]
+    assert after["db"][0]["text"] == text
+    assert before["db"][0]["e"] == after["db"][0]["e"]
+    s.call("save", {"key": "cloudIgnore", "value": []})
+    assert s.store.snapshot()["labels"] == ["指挥"]

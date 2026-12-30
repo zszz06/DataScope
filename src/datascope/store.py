@@ -446,7 +446,7 @@ class Store:
             r["cloudTerms"] = dict(cloud_terms(r["text"])) if not r["bin"] else {}
             r["reply"] = r["parent"] != "0"
             rows.append(r)
-        labels = analyze([r for r in rows if not r["bin"]])
+        labels = analyze([r for r in rows if not r["bin"]], set(state.get("cloudIgnore", [])))
         for r in rows:
             r.setdefault("t", len(labels))
         ref = datetime.now(CST).date()
@@ -460,7 +460,7 @@ class Store:
                 stamp=dt.strftime("%Y-%m-%d %H:%M") if r["at"] else "时间未知",
             )
         return {
-            "name": self.folder.name,
+            "name": tasks[0]["name"] if len(tasks) == 1 else self.folder.name,
             "path": str(self.folder),
             "tasks": tasks,
             "db": rows,

@@ -4,17 +4,14 @@ import logging
 import math
 import re
 from collections import Counter
-from functools import lru_cache
 
 import jieba
 
+from .lexicon import NEG, POS
+from .wordcloud import features
+
 jieba.setLogLevel(logging.WARNING)
 LABELS = ("正面", "中性", "负面", "待判断")
-POS = "喜欢 满意 推荐 很好 不错 优秀 精彩 惊艳 流畅 稳定 清晰 细腻 友好 方便 好看 舒服 进步 完美 好评 赞 漂亮 很棒 太棒 很赞 解决了 丝滑 给力 支持 期待 不掉帧 不卡".split()
-NEG = "失望 不满 太差 很差 糟糕 讨厌 差评 浪费 难用 难看 无聊 反感 崩溃 闪退 卡顿 掉帧 太慢 太贵 难受 噪音 太大 延迟 严重 坑 拉胯 恶心 坏了 失败 一星 BUG".split()
-STOP = set(
-    "这个 那个 真的 没有 怎么 感觉 还是 就是 这样 可以 视频 觉得 比较 什么 非常 比如 不知道 已经 但是 UP 他们 我们 这次 之前 个人 更新 终于 一下 自己 一个 现在 还有 一直 的 是".split()
-)
 FAMILIES = {
     "性能优化": "性能 优化 闪退 帧率 掉帧 卡顿 显卡 流畅 主城 崩溃",
     "画面表现": "画面 光影 分辨率 画质 色彩 清晰度",
@@ -47,13 +44,9 @@ def sentiment(text):
     return 0 if 1 in signs else 2
 
 
-@lru_cache(maxsize=24000)
 def terms(text):
-    return tuple(
-        w
-        for w in jieba.cut(text.lower(), HMM=False)
-        if len(w) > 1 and w not in STOP and re.fullmatch(r"[\w]+", w) and not w.isnumeric()
-    )[:120]
+    """Use the same POS and noise filters as the cloud, preserving term frequency."""
+    return tuple(word for word, _ in features(text))
 
 
 def cosine(x, y):
@@ -65,9 +58,10 @@ def unit(x):
     return {k: v / norm for k, v in x.items()}
 
 
-def analyze(rows):
+def analyze(rows, ignored=frozenset()):
     """Calculate corpus TF-IDF, deterministic spherical k-means and MMR ranks."""
-    docs = [Counter(r["tokens"]) for r in rows]
+    docs = [Counter(w for w in r["tokens"] if w not in ignored) for r in rows]
+    nouns = {w for r in rows for w, kind in r.get("cloudTerms", {}).items() if kind == "noun"}
     df = Counter(k for d in docs for k in d)
     weights = {k: 1 + math.log((len(rows) + 1) / (n + 1)) for k, n in df.items()}
     vec = [unit({k: (1 + math.log(n)) * weights[k] for k, n in d.items()}) for d in docs]
@@ -80,7 +74,7 @@ def analyze(rows):
 
     rest = []
     for i, row in enumerate(rows):
-        hits = {k: sum(t in row["text"] for t in hint.split()) for k, hint in FAMILIES.items()}
+        hits = {k: sum(t in docs[i] for t in hint.split()) for k, hint in FAMILIES.items()}
         category = max(hits, key=hits.get)
         if row["topic"] or hits[category]:
             row["t"] = label(row["topic"] or category)
@@ -90,12 +84,15 @@ def analyze(rows):
             row["t"] = label("其他")
     # Limit the number of clusters and seed each with a distinct frequent term.
     if rest:
-        centers = [
-            {w: 1}
-            for w, _ in Counter(k for i in rest for k in vec[i]).most_common(
-                min(6, 1 + int(math.sqrt(len(rest) / 4)))
-            )
+        counts = Counter(k for i in rest for k in vec[i])
+
+        def priority(word):
+            return counts[word] * (1.5 if word in nouns else 1)
+
+        seeds = sorted(counts, key=priority, reverse=True)[
+            : min(6, 1 + int(math.sqrt(len(rest) / 4)))
         ]
+        centers = [{word: 1} for word in seeds]
         for _ in range(5):
             groups = [[] for _ in centers]
             for i in rest:
@@ -108,8 +105,15 @@ def analyze(rows):
                     total.update(vec[i])
                 centers[j] = unit(total)
         for c, group in zip(centers, groups, strict=True):
+            ranked = sorted(
+                c, key=lambda word: c[word] * (1.5 if word in nouns else 1), reverse=True
+            )
+            # A single incidental word should not become the second half of a large topic.
+            common = Counter(word for i in group for word in docs[i])
+            chosen = [word for word in ranked if common[word] >= 2 or len(group) < 4][:2]
+            name = " · ".join(chosen or ranked[:1]) or "其他"
             for i in group:
-                rows[i]["t"] = label(" · ".join(sorted(c, key=c.get, reverse=True)[:2]) or "其他")
+                rows[i]["t"] = label(name)
     groups = {}
     for i, r in enumerate(rows):
         r["rank"] = 0
