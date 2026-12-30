@@ -90,13 +90,13 @@ function liveTask(){
     return !focusIds && followLatest && view>=3 && view<=8 ? scopeTask() : null
 }
 
-function scope(){
+function scope(showLatest=true){
     if(focusIds) return pill('自选 '+N(scoped().length)+' 条')+B('清除选择','X','focusIds=null;render()')
     const task=liveTask()
     if(task) return (s.tasks.length>1?srcSel():'')+pill('最新批次 · '+N(scoped().length)+' 条')+
         `<small>采集于 ${esc(task.capture.at.slice(5,19).replace('T',' '))}</small>`+
         B('按时间筛选','SlidersHorizontal','setFollow(false)')
-    return srcSel()+rangeSel()+(scopeTask()?B('最新批次','RefreshCw','setFollow(true)'):'')
+    return srcSel()+rangeSel()+(showLatest && scopeTask()?B('最新批次','RefreshCw','setFollow(true)'):'')
 }
 
 function setFollow(on){

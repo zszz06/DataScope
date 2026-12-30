@@ -4,13 +4,18 @@ let topic = -1,
     period = '按日',
     dedup = false
 
+function analysisControls() {
+    return scope(false) + B('刷新分析', 'RefreshCw', 'refreshAnalysis(this)', 'primary',
+        'id="refreshAnalysis" title="重新读取本地最新成功批次，退出时间筛选或自选范围，不重新采集"')
+}
+
 function comments(a) {
     return a.map(r => `<div class="row click" onclick="detail(${r.id})"><div class="grow"><div class="flex wrap">${badge(r.e)}${supportBadge(r)}<span class="sub">${subjects[r.t]||other} · ${time(r)}　${I('ThumbsUp',13)} ${r.like??"—"}</span></div><p style="margin-top:6px;overflow-wrap:anywhere">${esc(r.text)}</p></div>${ib('ChevronRight',`event.stopPropagation();detail(${r.id})`,'查看原文')}</div>`).join('') || empty('该范围暂无评论')
 }
 
 function stats() {
     let a = scoped(),
-        h = header('基础统计', scope()) + tabs(['统计概览', '高赞排行榜', '相关性分析'])
+        h = header('基础统计', analysisControls()) + tabs(['统计概览', '高赞排行榜', '相关性分析'])
     if (!a.length) return h + empty('暂无数据')
     if (metric === '点赞数' || tab > 0) a = a.filter(r => r.like !== null)
     if (!a.length) return h + panel('缺少点赞数', '当前选择没有有效点赞数，可切换为评论字数统计。', select('metric', ['点赞数', '评论字数'], metric, 'metric=this.value;setTab(0)'))
@@ -153,7 +158,7 @@ function cloudPanel(a) {
 
 function insight() {
     let a = scoped(),
-        title = header('评论洞察', scope()) + tabs(['舆情概览', '讨论话题', '代表评论', '关键词与词云', '复读识别'])
+        title = header('评论洞察', analysisControls()) + tabs(['舆情概览', '讨论话题', '代表评论', '关键词与词云', '复读识别'])
     if (!a.length) return title + empty('暂无可分析的评论')
     let list = topics(a),
         selTopic = topic === -1 || !list.some(x => x[2] === topic) ? list[0][2] : topic,
@@ -196,7 +201,7 @@ function trend() {
         labs = dayLabels(n),
         v = series(a, () => 1, n),
         neg = series(a, r => +(r.e === 2), n)
-    let h = header('趋势分析', scope()) + tabs(['讨论趋势', '活跃时段', '热点时间线', '历史对比']);
+    let h = header('趋势分析', analysisControls()) + tabs(['讨论趋势', '活跃时段', '热点时间线', '历史对比']);
     if (!a.length) return h + empty('暂无记录')
     if (tab === 1) {
         let grid = idx(7).map(() => idx(24).fill(0));

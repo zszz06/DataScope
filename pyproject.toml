@@ -1,6 +1,6 @@
 [project]
 name = "datascope-desktop"
-version = "0.10.1"
+version = "0.10.2"
 description = "Local Chinese comment analytics for Windows"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

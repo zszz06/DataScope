@@ -207,7 +207,26 @@ SCRIPT = """
     focusIds=new Set([first.id])
     await sync()
     if(scoped().length!==1 || scoped()[0].id!==first.id) throw Error('Manual selection lost')
-    focusIds=null
+    go(4,3)
+    const beforeManual=s.revision
+    const currentId=s.tasks[resultId].capture.ids[0]
+    await rpc('mutate',{action:'bin',ids:[currentId],value:1})
+    const refreshButton=$('refreshAnalysis')
+    refreshButton.click()
+    if(!refreshButton.disabled) throw Error('Refresh not locked')
+    while(refreshButton.isConnected && refreshButton.disabled) await new Promise(resolve=>setTimeout(resolve,25))
+    if(!liveTask() || scoped().length!==1 || scoped()[0].id===first.id || tab!==3 ||
+        view!==4 || !$('toast').innerText.includes('已刷新最新批次'))
+        throw Error('Manual refresh did not read current database')
+    await rpc('mutate',{action:'bin',ids:[currentId],value:0})
+    go(3)
+    setFollow(false)
+    await refreshAnalysis($('refreshAnalysis'))
+    if(!liveTask() || scoped().length!==2 || view!==3) throw Error('Refresh from date filter')
+    go(5,1)
+    await refreshAnalysis($('refreshAnalysis'))
+    if(view!==5 || tab!==1 || s.revision!==beforeManual || scoped().length!==2)
+        throw Error('Refresh changed tab or triggered collection')
     go(1)
     if (sourceLine({url:'javascript:alert(1)'}) || sourceLine({url:'file:///C:/example.csv'})) throw Error('Unsafe source link')
     if (!document.querySelector('.folder-row .source-open') || document.querySelector('.folder-row .source-line').dataset.url!=='https://example.org/') throw Error('Task link')

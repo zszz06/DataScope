@@ -26,7 +26,7 @@ function failure(msg) {
 window.addEventListener('unhandledrejection', e => {
     if (e.reason?.message !== 'cancel') failure(e.reason?.message || '请求失败')
 })
-async function sync() {
+async function sync(beforeRender) {
     account=await rpc('biliState')
     let state = await rpc('get')
     if (s && state.data && s.path!==state.data.path) resetWorkspaceView()
@@ -48,8 +48,47 @@ async function sync() {
     for (let c of s.charts)
         if (c.ids) c.ids = new Set(c.ids)
     document.body.classList.toggle('dark', config.theme === '深色' || config.theme === '跟随系统' && matchMedia('(prefers-color-scheme:dark)').matches)
+    beforeRender?.()
     render()
 }
+
+async function refreshAnalysis(button) {
+    if (button.disabled) return
+    button.disabled = true
+    button.setAttribute('aria-busy', 'true')
+    const label = button.innerHTML
+    button.textContent = '刷新中…'
+    try {
+        await sync(() => {
+            // Do not change the scope if the user navigated away while the database was read.
+            if (!button.isConnected || view < 3 || view > 5) return
+            let task = scopeTask()
+            if (focusIds) {
+                const sources = new Set(s.db.filter(r => focusIds.has(r.id)).map(r => r.src))
+                task = sources.size === 1 ? s.tasks[[...sources][0]] : null
+            }
+            if (!task && (focusIds || src < 0)) task = latestCapture()
+            topic = opinion = -1
+            if (task?.capture) {
+                src = task.id
+                focusIds = null
+                followLatest = true
+                toast('已刷新最新批次 · ' + N(resultRows(task).length) + ' 条')
+            } else {
+                toast('暂无采集批次，已刷新当前范围')
+            }
+        })
+    } catch (error) {
+        failure('刷新分析失败 · ' + error.message)
+    } finally {
+        if (button.isConnected) {
+            button.disabled = false
+            button.removeAttribute('aria-busy')
+            button.innerHTML = label
+        }
+    }
+}
+
 new QWebChannel(qt.webChannelTransport, async channel => {
     bridge = channel.objects.desktop;
     bridge.answer.connect((id, raw) => {
