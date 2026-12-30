@@ -3,11 +3,12 @@
 from concurrent.futures import Future, InvalidStateError
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
 
 from .bilibili import VIDEO, AccessDenied, bili_url
+from .login_storage import LoginStorage, local_data
 from .video_pool import VideoPool
 
 LOGIN = "https://passport.bilibili.com/login?gourl=https%3A%2F%2Fwww.bilibili.com%2F"
@@ -86,14 +87,16 @@ class LoginPage(QWebEnginePage):
 
 
 class VideoSession(QObject):
-    """One off-the-record profile per instance. Only the GUI thread touches WebEngine."""
+    """Use the chosen app profile only on the GUI thread."""
 
     start = Signal(object, object)
     progress = Signal(str)
 
-    def __init__(self, parent):
+    def __init__(self, parent, storage=None):
         super().__init__(parent)
         self.window = parent
+        self.storage = LoginStorage(storage or local_data() / "BiliSession")
+        self.signed_in = False
         self.profile = None
         self.view = None
         self.stopped = False
@@ -102,31 +105,33 @@ class VideoSession(QObject):
 
     def browser(self):
         if self.profile is None:
-            self.profile = QWebEngineProfile(self)
-            self.profile.downloadRequested.connect(lambda d: d.cancel())
+            self.profile = self.storage.create(self)
         return self.profile
 
     def disconnect_account(self):
         if self.view or self.dialog:
             raise ValueError("请等待采集或登录结束。")
+        self.storage.select(None)
+        self.signed_in = False
         if self.profile:
+            self.profile.cookieStore().deleteAllCookies()
             self.profile.deleteLater()
             self.profile = None
 
-    def login(self, callback):
+    def login(self, callback, remember=False):
         if self.view or self.dialog:
             raise ValueError("请等待采集或登录结束。")
+        if self.storage.marker.exists():
+            self.storage.acquire()
+        candidate = self.storage.create(self, new=True, remember=remember)
         dialog = self.dialog = QDialog(self.window)
         dialog.setWindowTitle("DataScope · B 站官方登录")
         dialog.resize(1070, 700)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(
-            QLabel(
-                "passport.bilibili.com　登录成功后将自动继续。仅在本次运行中保留会话，退出应用后清除。"
-            )
-        )
+        message = "本机记住登录，可在采集任务中清除。" if remember else "仅本次使用，退出后清除。"
+        layout.addWidget(QLabel("passport.bilibili.com　登录成功后自动继续。" + message))
         view = QWebEngineView(dialog)
-        page = LoginPage(self.browser(), view)
+        page = LoginPage(candidate, view)
         page.dialog = dialog
         view.setPage(page)
         layout.addWidget(view)
@@ -135,7 +140,22 @@ class VideoSession(QObject):
             self.dialog = None
             page.deleteLater()
             dialog.deleteLater()
-            callback(bool(result))
+            if result:
+                try:
+                    self.storage.select(candidate)
+                except (OSError, ValueError):
+                    candidate.deleteLater()
+                    callback(False, "无法保存本地登录，请检查目录权限。")
+                    return
+                if self.profile:
+                    self.profile.deleteLater()
+                self.profile = candidate
+                self.signed_in = True
+            else:
+                candidate.deleteLater()
+                self.storage.pending = ""
+                QTimer.singleShot(600, self.storage.cleanup)
+            callback(bool(result), None)
 
         dialog.finished.connect(done)
         dialog.open()
@@ -171,6 +191,11 @@ class VideoSession(QObject):
         if self.stopped or self.view or self.dialog:
             result.set_exception(ValueError("登录或自动采集正在进行，请稍后重试。"))
             return
+        try:
+            profile = self.browser()
+        except (ValueError, OSError) as exc:
+            result.set_exception(exc)
+            return
         self.pool = pool
         self.result = result
         self.progress.emit("正在自动加载一级评论…")
@@ -179,7 +204,7 @@ class VideoSession(QObject):
         view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
         view.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         view.resize(1200, 900)
-        page = VideoPage(self.browser(), view)
+        page = VideoPage(profile, view)
         page.target = VIDEO + pool.thread["bvid"]
         page.setAudioMuted(True)
         view.setPage(page)
@@ -262,3 +287,8 @@ class VideoSession(QObject):
         self.stopped = True
         if self.view:
             self.finish(self.view, error=ValueError("采集已终止。"))
+        if self.dialog:
+            self.dialog.reject()
+        if self.profile:
+            self.profile.deleteLater()
+            self.profile = None

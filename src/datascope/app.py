@@ -17,10 +17,26 @@ from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
+from datascope.covers import cover_data
+from datascope.login_storage import local_data
 from datascope.opus_reader import OpusReader
 from datascope.video_reader import VideoSession
 
 WEB = Path(__file__).parent / "web"
+
+
+def source_link(value):
+    if not isinstance(value, str) or len(value) > 8192 or any(ord(c) < 32 for c in value):
+        raise ValueError("无效来源链接。")
+    url = QUrl(value, QUrl.ParsingMode.StrictMode)
+    if (
+        not url.isValid()
+        or url.scheme() not in ("http", "https")
+        or not url.host()
+        or url.userInfo()
+    ):
+        raise ValueError("仅支持 HTTP 或 HTTPS 来源链接。")
+    return url
 
 
 class Page(QWebEnginePage):
@@ -42,6 +58,8 @@ class Bridge(QObject):
         self.window = window
         self.service = service
         self.executor = ThreadPoolExecutor(max_workers=1)
+        self.images = ThreadPoolExecutor(max_workers=1)
+        self.cache = local_data() / "Covers"
         self.monitor = QTimer(self)
         self.monitor.timeout.connect(self.poll)
         self.monitor.start(30000)
@@ -63,6 +81,10 @@ class Bridge(QObject):
     @Property(bool, constant=True)
     def openResults(self):
         return self.window.open_results
+
+    @Property(bool, constant=True)
+    def openTasks(self):
+        return self.window.open_tasks
 
     @Property(bool, constant=True)
     def openCloud(self):
@@ -88,10 +110,42 @@ class Bridge(QObject):
 
                 OpusReader(self, url, resolved)
                 return
+        if op == "cover":
+            self.images.submit(self.handle, num, op, p)
+            return
+        if op in ("copySource", "openSource"):
+            try:
+                url = source_link(p.get("url"))
+                if op == "copySource":
+                    QApplication.clipboard().setText(p["url"])
+                elif not QDesktopServices.openUrl(url):
+                    raise ValueError("无法打开默认浏览器。")
+                self.answer.emit(num, '{"result":true}')
+            except ValueError as exc:
+                self.answer.emit(num, json.dumps({"error": str(exc)}))
+            return
+        if op == "biliState":
+            self.answer.emit(
+                num,
+                json.dumps(
+                    {
+                        "result": {
+                            "saved": self.videos.storage.marker.is_file(),
+                            "current": self.videos.signed_in,
+                        }
+                    }
+                ),
+            )
+            return
         if op in ("biliLogin", "biliLogout"):
             try:
                 if op == "biliLogin":
-                    self.videos.login(lambda ok: self.answer.emit(num, json.dumps({"result": ok})))
+                    self.videos.login(
+                        lambda ok, error: self.answer.emit(
+                            num, json.dumps({"result": ok, "error": error})
+                        ),
+                        p.get("remember") is True,
+                    )
                 else:
                     self.videos.disconnect_account()
                     self.answer.emit(num, '{"result":true}')
@@ -154,7 +208,9 @@ class Bridge(QObject):
 
     def handle(self, num, op, p):
         try:
-            if op == "export":
+            if op == "cover":
+                value = cover_data(self.cache, p.get("bvid"), p.get("pic"))
+            elif op == "export":
                 Path(p["path"]).write_text(p["body"], encoding="utf-8", newline="")
                 value = True
             else:
@@ -166,10 +222,11 @@ class Bridge(QObject):
 
 
 class Window(QWebEngineView):
-    def __init__(self, service, open_results=False, open_cloud=False):
+    def __init__(self, service, open_results=False, open_cloud=False, open_tasks=False):
         super().__init__()
         self.open_results = open_results
         self.open_cloud = open_cloud
+        self.open_tasks = open_tasks
         self.errors = []
         self.setWindowTitle("DataScope · 评论分析工作台")
         self.resize(1310, 855)
@@ -214,6 +271,7 @@ def main():
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--results", action="store_true")
     parser.add_argument("--cloud", action="store_true")
+    parser.add_argument("--tasks", action="store_true")
     args = parser.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("DataScope")
@@ -222,7 +280,7 @@ def main():
     )
     try:
         service = Service(base)
-        window = Window(service, args.results, args.cloud)
+        window = Window(service, args.results, args.cloud, args.tasks)
     except Exception as err:
         QMessageBox.critical(None, "DataScope", str(err))
         return 1
@@ -253,6 +311,8 @@ def main():
     app.aboutToQuit.connect(window.bridge.videos.shutdown)
     code = app.exec()
     window.bridge.executor.shutdown(wait=True)
+    window.bridge.images.shutdown(wait=True, cancel_futures=True)
+    window.bridge.videos.storage.release()
     window.tray.hide()
     return code
 

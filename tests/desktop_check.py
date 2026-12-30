@@ -70,6 +70,7 @@ SCRIPT = """
     for (const value of ['BV1AbcDef123','https://www.bilibili.com/video/BV1AbcDef123/?p=2','https://m.bilibili.com/video/BV1AbcDef123']) {
         $('sourceUrl').value = value
         $('sourceUrl').dispatchEvent(new Event('input'))
+        if ($('videoSession').hidden || !document.querySelector('#videoSession .remember-bili').checked) throw Error('Remember login control')
         if (!isBiliSource() || $('consent').checked || $('webSelector').offsetWidth || !$('rootPct').offsetWidth || sourceIdentity(value)!=='video:BV1AbcDef123') throw Error('Video input')
         $('consent').checked=true
         const sample=taskParams(true).sampling
@@ -85,6 +86,7 @@ SCRIPT = """
     $('rootPct').value='70'
     ratioChanged()
     if (samplingParams().limit!==1001 || !$('ratioText').innerText.includes('701')) throw Error('Lost quantity')
+    if (!$('videoSession').hidden) throw Error('Video login shown on dynamic')
     const oldSample={limit:100, rootPct:70,fill:false,availableRoots:3,availableReplies:62,targetRoots:70,targetReplies:30,selectedRoots:3,selectedReplies:1}
     if (fillCapacity(oldSample)!==65 || !quotaSummary(oldSample).includes('65')) throw Error('Capacity')
     $('sampleSize').value='10'
@@ -179,6 +181,12 @@ SCRIPT = """
     if(totals.total!==3 || totals.originals!==5 || totals.emotions[0]!==2 || !weightedReport(scoped()).includes('66.7%'))
         throw Error('Weighted totals')
     go(1)
+    if (sourceLine({url:'javascript:alert(1)'}) || sourceLine({url:'file:///C:/example.csv'})) throw Error('Unsafe source link')
+    if (!document.querySelector('.folder-row .source-open') || document.querySelector('.folder-row .source-line').dataset.url!=='https://example.org/') throw Error('Task link')
+    document.querySelector('.folder-row .source-open').click()
+    document.querySelector('.folder-row .source-line .icon').click()
+    await rpc('biliState')
+    if(view!==1 || tab!==0) throw Error('Source action changed workspace')
     if ($$('.folder-row').length!==1) throw Error('No task workspace')
     if (taskLibrary[0].group!=='测试主题') throw Error('Missing group')
     const toggle=document.querySelector('.group-toggle')
@@ -246,10 +254,17 @@ def main():
         QTimer.singleShot(1000, ready)
         QTimer.singleShot(35000, lambda: finish("timeout"))
         rows = [{"text": "<img src=x>正文很好看"}] * 4 + [{"text": "第二条"}]
-        with patch("datascope.service.fetch", return_value=rows) as fetch:
+        with (
+            patch("datascope.service.fetch", return_value=rows) as fetch,
+            patch("datascope.app.QDesktopServices.openUrl", return_value=True) as opened,
+            patch("datascope.app.QApplication.clipboard") as clipboard,
+        ):
             status = app.exec()
             if not status:
                 fetch.assert_called_once()
+                opened.assert_called_once()
+                assert opened.call_args.args[0].toString() == "https://example.org/"
+                clipboard.return_value.setText.assert_called_once_with("https://example.org/")
         w.bridge.executor.shutdown()
         if not status:
             active = Service(base)

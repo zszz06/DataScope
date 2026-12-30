@@ -106,6 +106,7 @@ def video_thread(url):
         "type": 1,
         "oid": aid,
         "bvid": bvid,
+        "pic": data.get("pic") if isinstance(data.get("pic"), str) else None,
         "title": (title.strip()[:60] if isinstance(title, str) else "") or bvid,
     }
 

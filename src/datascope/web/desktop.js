@@ -27,6 +27,7 @@ window.addEventListener('unhandledrejection', e => {
     if (e.reason?.message !== 'cancel') failure(e.reason?.message || '请求失败')
 })
 async function sync() {
+    account=await rpc('biliState')
     let state = await rpc('get')
     if (s && state.data && s.path!==state.data.path) resetWorkspaceView()
     config = state.config
@@ -61,7 +62,8 @@ new QWebChannel(qt.webChannelTransport, async channel => {
         if(form?.getAttribute('aria-busy')==='true') form.querySelector('.warn').textContent=msg?msg+'…':'正在整理样本…'
     })
     await sync();
-    if (bridge.openCloud && s) go(4,3)
+    if(bridge.openTasks && s) go(1)
+    else if (bridge.openCloud && s) go(4,3)
     else if (bridge.openResults && latestCapture()) showResults(latestCapture().id)
     window.smokeReady = true
     bridge.monitored.connect(async () => {
@@ -224,7 +226,7 @@ function newTask(k = 2, group = null) {
         <label class="line file-only"><input id="fileSampling" type="checkbox">抽样导入并合并相似评论</label>
         <div class="form web-only">
             <label>网页地址或 BV 号<input id="sourceUrl" placeholder="输入 BV 号，或粘贴 B 站视频、动态及静态网页链接" oninput="resetWebPreview(true)"></label>
-            <div class="tools" id="videoSession" hidden>${B('登录 B 站','User','connectBili()','link','id="connectVideo"')}${B('清除会话','','clearBili()','link')}<small>视频自动翻页 · 本次运行内复用登录</small></div>
+            <div class="tools" id="videoSession" hidden>${B(account.saved||account.current?'切换账号':'登录 B 站','Monitor','connectBili()','link','id="connectVideo"')}${rememberOption()}${B('清除登录','','clearBili()','link')}<small id="sessionHint">${account.saved?'已保存登录，采集时自动复用':'仅在自己的电脑上记住登录'}</small></div>
             <p class="opus-note sub">可分层抽取一级评论和楼中楼。定时监测仅在应用运行且本工作区打开时生效。</p>
             <div class="task-options">
                 <label class="static-only">评论正文 CSS 选择器<input id="webSelector" value=".comment .text" oninput="resetWebPreview()"></label>
@@ -398,12 +400,15 @@ async function submitTask(preview, reuse=false) {
 
 function taskInfo(id) {
     let t = s.tasks[id];
-    modal('任务详情', `<div class="stack"><p class="mono">${esc(t.url)}</p><div>${statusBadge(t)}　${t.freq}　${t.type}</div><p>${esc(t.selector)}</p><input id="rename" value="${esc(t.name)}" maxlength="60">${B('保存名称','Check',`mutate('rename',[${id}],$('rename').value.trim())`)}${t.type==='网页'?B('立即更新','RefreshCw',`runTask(${id},true)`):''}</div>`)
+    modal('任务详情', `<div class="stack">${taskArt(t,'')}${sourceLine(t)||`<p class="mono">${esc(t.url)}</p>`}<div>${statusBadge(t)}　${t.freq}　${t.type}</div><p>${esc(t.selector)}</p><input id="rename" value="${esc(t.name)}" maxlength="60">${B('保存名称','Check',`mutate('rename',[${id}],$('rename').value.trim())`)}${t.type==='网页'?B('立即更新','RefreshCw',`runTask(${id},true)`):''}</div>`)
 }
 async function connectBili(id) {
     const form=$('taskForm')
-    const ok=await rpc('biliLogin')
+    const remember=document.querySelector('dialog[open] .remember-bili')?.checked ?? document.querySelector('main .remember-bili')?.checked ?? false
+    const ok=await rpc('biliLogin',{remember})
     if(!ok) return
+    account=await rpc('biliState')
+    if(id===undefined && !form?.isConnected) {closePop();await sync();return toast(account.saved?'已在本机记住登录':'已登录，仅本次使用')}
     if(id!==undefined) {
         const x=s.tasks[id].capture.sample
         return runTask(id,true,{...x,widen:true})
@@ -412,17 +417,20 @@ async function connectBili(id) {
         delete form.dataset.pool
         resetWebPreview()
         $('connectVideo').textContent='已登录 · 切换账号'
+        $('sessionHint').textContent=account.saved?'已在本机记住登录':'仅本次使用'
         if($('consent').checked && $('sourceUrl').value.trim()) await submitTask(true)
     }
 }
 async function clearBili(){
     await rpc('biliLogout')
-    if($('taskForm')){
+    account=await rpc('biliState')
+    if($('pop').open && $('taskForm')){
         delete $('taskForm').dataset.pool
         resetWebPreview()
         $('connectVideo').textContent='登录 B 站'
-    }
-    toast('已清除本次 B 站会话')
+        $('sessionHint').textContent='未保存登录'
+    }else{closePop();await sync()}
+    toast('已清除本地 B 站登录')
 }
 async function runTask(id, once = false, sampling) {
     let t = s.tasks[id];
@@ -506,10 +514,10 @@ function taskFolders() {
         const current=ids.some(i=>taskLibrary[i].active)
         const rows=ids.map(i=>{
             const t=taskLibrary[i]
-            return `<button class="folder-row ${t.active?'current':''}" onclick="switchTask(${i})">
-            ${tile('Database')}<span class="grow ellipsis"><b>${esc(t.name)}</b>
-            <small class="ellipsis">${esc(t.folder.split('/').pop())}　·　${esc(t.type)}　·　累计 ${N(t.count)} 条</small></span>
-            ${t.active?pill('当前'):'打开'} ${I('ChevronRight',15)}</button>`
+            return `<div class="folder-row ${t.active?'current':''}" onclick="if(!event.target.closest('button'))switchTask(${i})">
+            ${taskArt(t,tile(sourceURL(t)?'Globe':'Database'))}<div class="grow"><button class="bare folder-title" onclick="switchTask(${i})"><span class="ellipsis">${esc(t.name)}</span></button>
+            <small class="ellipsis">${t.url.includes('/video/')?'B 站视频':sourceIdentity(t.url).startsWith('opus:')?'B 站动态':esc(t.type)}　·　累计 ${N(t.count)} 条${t.folder.split('/').pop()!==t.name?'　·　'+esc(t.folder.split('/').pop()):''}</small>${sourceLine(t)}</div>
+            ${t.active?pill('当前'):''}${ib('ChevronRight',`switchTask(${i})`,'打开任务')}</div>`
         }).join('')
         const first=ids[0]
         return `<section class="task-group"><div class="group-head">

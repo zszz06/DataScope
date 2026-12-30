@@ -1,3 +1,68 @@
+let account={saved:false,current:false}
+const coverCache=new Map()
+function sourceURL(t) {
+    if(!t?.url || t.type==='旧工作区') return ''
+    const code=videoCode(t.url||'')
+    if(code) return 'https://www.bilibili.com/video/'+code
+    try {
+        const url=new URL(t.url)
+        return ['https:','http:'].includes(url.protocol) && !url.username && !url.password ? url.href : ''
+    } catch { return '' }
+}
+function sourceLine(t) {
+    const url=sourceURL(t)
+    if(!url) return ''
+    return `<div class="source-line" data-url="${esc(url)}">
+        <button class="link source-open" title="在浏览器中打开 ${esc(url)}" onclick="sourceAction(this)">
+        ${I('ExternalLink',13)}<span class="ellipsis">${esc(url)}</span></button>
+        ${ib('Copy','sourceAction(this,true)','复制来源链接')}</div>`
+}
+async function sourceAction(btn,copy=false) {
+    const url=btn.closest('.source-line').dataset.url
+    await rpc(copy?'copySource':'openSource',{url})
+    if(copy) toast('已复制来源链接')
+}
+
+const coverObserver=new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+        if(!target.isConnected || !isIntersecting) continue
+        coverObserver.unobserve(target)
+        const bvid=target.dataset.bvid
+        if(!coverCache.has(bvid)) {
+            const pic=s?.tasks?.find(t=>t.capture?.thread?.bvid===bvid)?.capture.thread.pic
+            coverCache.set(bvid,rpc('cover',{bvid,pic}).catch(()=>''))
+        }
+        coverCache.get(bvid).then(data=>{
+            if(!data) {coverCache.delete(bvid);return}
+            if(!target.isConnected) return
+            const img=new Image()
+            img.alt='视频封面'
+            img.onload=()=>target.replaceChildren(img)
+            img.src=data
+        })
+    }
+})
+function taskArt(t,fallback) {
+    const bvid=t?.capture?.thread?.bvid || sourceIdentity(sourceURL(t)).match(/^video:(BV1[a-zA-Z0-9]{9})$/)?.[1]
+    if(!bvid || !/^BV1[a-zA-Z0-9]{9}$/.test(bvid)) return fallback
+    const id='art'+graphId++
+    queueMicrotask(()=>{if($(id))coverObserver.observe($(id))})
+    return `<span class="video-art" id="${id}" data-bvid="${bvid}">${I('Monitor',19)}</span>`
+}
+function rememberOption(){
+    return '<label class="remember-option"><input class="remember-bili" type="checkbox" checked>记住登录</label>'
+}
+function accountLabel(){
+    return account.saved?'已保存登录':account.current?'本次已登录':'B 站登录'
+}
+function accountDialog(){
+    modal('B 站登录',`<div class="stack"><b>${account.saved?'本机已保存登录状态':account.current?'仅本次运行使用':'当前没有保存登录'}</b>
+        <p>勾选后，下次打开 DataScope 会自动使用本机的 B 站登录状态。登录失效时需要重新扫码。公用电脑建议取消勾选。</p>
+        ${rememberOption()}<small>登录信息独立保存在此 Windows 用户的本地应用目录，工作区备份不包含登录信息。</small>
+        <div class="tools">${B(account.saved||account.current?'切换账号':'登录 B 站','Monitor','connectBili()','primary')}
+        ${account.saved||account.current?B('清除本地登录','','clearBili()'):''}</div></div>`)
+}
+
 function statusBadge(t) {
     let c = t.status === '监控中' ? 'var(--mint)' : t.status === '已完成' ? 'var(--blue)' : 'var(--dim)';
     return pill(dot(c) + t.status, c)
@@ -20,7 +85,7 @@ function logs() {
 function taskPage() {
     if (tab===5 && s.tasks[resultId]?.capture) return resultView(s.tasks[resultId])
     let list = s.tasks.filter(t => !tab || t.status === ['', '监控中', '已暂停', '已完成'][tab])
-    return header('采集任务', B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult()+panel('任务工作区',taskFolders(),pill(taskLibrary.length+' 个工作区')) : '') + tabs(['当前工作区', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><button class="bare" onclick="taskData(${t.id})">${cover(t.id)}<span style="text-align:left;max-width:220px" class="ellipsis">${esc(t.name)}<small>${t.capture?.thread?.bvid?'B 站视频':t.capture?.thread?'B 站动态':t.type}</small></span></button></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
+    return header('采集任务', B(accountLabel(),'Monitor','accountDialog()')+B('导入评论', 'Upload', 'importDialog()') + addBtn()) + (tab===0 ? recentResult()+panel('任务工作区',taskFolders(),pill(taskLibrary.length+' 个工作区')) : '') + tabs(['当前工作区', '监控中', '已暂停', '已完成', '运行记录']) + (tab === 4 ? panel('任务时间线', logs()) : panel('', list.length ? `<div class="scroll"><table><thead><tr><th>任务名称</th><th>状态</th><th>采集方式</th><th>评论数</th><th>操作</th></tr></thead><tbody>${list.slice().reverse().map(t=>`<tr><td><div class="task-cell">${taskArt(t,tile(sourceURL(t)?'Globe':'Database'))}<div class="grow"><button class="bare folder-title" onclick="taskData(${t.id})"><span class="ellipsis">${esc(t.name)}</span></button><small>${t.capture?.thread?.bvid?'B 站视频':t.capture?.thread?'B 站动态':esc(t.type)}</small>${sourceLine(t)}</div></div></td><td>${statusBadge(t)}</td><td>${t.freq}</td><td>${N(s.db.filter(r=>r.src===t.id&&!r.bin).length)}</td><td>${t.capture?B('采集结果','',`showResults(${t.id})`,'link'):B('查看数据','',`taskData(${t.id})`,'link')}${t.type!=='网页'?'':ib(t.status==='监控中'?'Pause':t.status==='已暂停'?'Play':'RefreshCw',`runTask(${t.id})`,t.status==='监控中'?'暂停':t.status==='已暂停'?'恢复':'再次采集')}${ib('Ellipsis',`taskInfo(${t.id})`,'任务详情')}</td></tr>`).join('')}</tbody></table></div>` : empty('没有符合条件的任务'), '', 'compact')) + `<div class="sub">网页任务在应用运行且工作区打开时更新。导入同一文件或来源可增量更新。</div>`
 }
 
 let resultId = -1, resultFilter = '全部', resultPage = 0
@@ -41,7 +106,7 @@ function recentResult() {
     if (!task) return ''
     const c = task.capture
     return `<button class="result-link" onclick="showResults(${task.id})">
-        ${tile('CloudDownload')}<span class="grow ellipsis"><b>最近采集　${esc(task.name)}</b>
+        ${taskArt(task,tile('CloudDownload'))}<span class="grow ellipsis"><b>最近采集　${esc(task.name)}</b>
         <small>${esc(c.at.slice(0,16).replace('T',' '))}　·　采集 ${N(c.count)} 条　·　新增 ${N(c.added)} 条${c.thread?.bvid?'　·　B 站视频评论':c.thread?'　·　B 站动态评论':''}</small></span>
         查看采集结果 ${I('ArrowRight')}</button>`
 }
@@ -88,15 +153,15 @@ function resultView(t) {
     const pages = filtered.length>20?`<div class="tools">${start?B('上一页','','resultPage--;render()'):''} ${start+1} – ${Math.min(start+20,filtered.length)} / ${N(filtered.length)} ${start+20<filtered.length?B('下一页','','resultPage++;render()'):''}</div>`:''
     const log = s.logs.find(l=>l.task===t.id)
     return header('采集结果',controls) +
-        `<section class="panel result-summary"><div class="flex">${tile(web?'MessagesSquare':'CloudDownload')}
+        `<section class="panel result-summary"><div class="flex">${taskArt(t,tile(web?'MessagesSquare':'CloudDownload'))}
         <div class="grow ellipsis"><h2 class="ellipsis">${esc(t.name)}</h2>
-        <small class="ellipsis" title="${esc(t.url)}">${c.thread?.bvid?'B 站视频 · '+esc(c.thread.title)+'　·　':''}${esc(t.url)}</small></div>
+        <small class="ellipsis">${c.thread?.bvid?'B 站视频 · '+esc(c.thread.title):sourceURL(t)?'采集来源':esc(t.url)}</small>${sourceLine(t)}</div>
         <span class="sub">上次成功　${date}</span></div>
         <div class="workspace-path"><span class="ellipsis" title="${esc(s.path)}">${esc(s.path)}</span>${B('打开文件夹','FolderOpen',`rpc('openFolder')`,'link')}</div>
         ${t.type==='网页'?`<div class="tools monitor-row">${B('长线监测','Radio',`monitorDialog(${t.id})`,'link','id="monitor"')}<small>${esc(nextRun(t))}</small></div>`:''}
         <div class="result-stats">${metrics}</div>
         <div class="sample-summary">${samplingSummary(c.sample,c.count)}
-            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${c.thread?.bvid && c.sample?.rootPct!==0?B('登录并自动采集','MessagesSquare',`connectBili(${t.id})`,'link','id="pageRead"')+B('清除会话','','clearBili()','link'):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
+            ${t.type==='网页'?`<div class="stack">${fillCapacity(c.sample)?B('改用数量优先','',`adjustSample(${t.id},true)`,'primary'):''}${c.thread?.bvid && c.sample?.rootPct!==0?B('登录并自动采集','MessagesSquare',`connectBili(${t.id})`,'link','id="pageRead"')+rememberOption()+(account.saved||account.current?B('清除本地登录','','clearBili()','link'):''):''}${B('调整采样','SlidersHorizontal',`adjustSample(${t.id})`,'link')}</div>`:''}</div>
         <div class="sub">${notice}${a.length!==c.count?` 当前可见 ${N(a.length)} 条，已排除移入回收站或删除的记录。`:''}</div>
         <div class="quota-line" id="autoStatus" role="status"></div>
         ${c.thread?.bvid && c.sample?.availableRoots<c.sample?.targetRoots?`<div class="quota-note">一级候选还差 ${N(c.sample.targetRoots-c.sample.availableRoots)} 条。平台总数包含楼中楼。${!c.sample.widen?"请启用自动翻页。":!c.videoPage || c.videoPage.reason==="需要登录"?"游客范围有限，可登录后自动翻页。":"已按本次可见范围抽样。"}</div>`:''}
@@ -313,7 +378,7 @@ function monitorDialog(id) {
         <div class="tools">${statusBadge(t)}<span>${esc(nextRun(t))}</span>
         ${t.minutes?B(t.paused?'恢复':'暂停',t.paused?'Play':'Pause',`runTask(${id})`,'link'):''}</div>
         <label>采集周期　${select('interval',periods,t.minutes,'','采集周期')}</label>
-        <small>仅在应用运行且当前工作区打开时执行，可最小化到托盘。错过多个周期后补查一次。保存周期后重新计时。${t.capture.thread?.bvid?'定时采集复用本次应用运行中的登录。登录过期时会暂停已依赖登录的任务。':''}</small>
+        <small>仅在应用运行且当前工作区打开时执行，可最小化到托盘。错过多个周期后补查一次。保存周期后重新计时。${t.capture.thread?.bvid?'定时采集可复用本地登录。登录过期时会暂停已依赖登录的任务。':''}</small>
         <h3>运行对比</h3>
         ${history?`<div class="scroll"><table><thead><tr><th>时间 / 方式</th><th>平台总数 (变化)</th><th>一级 / 回复</th><th>新增 / 更新</th></tr></thead><tbody>${history}</tbody></table></div>`:'<small>下次运行后显示对比，旧记录请在任务时间线查看。</small>'}
         <small>显示工作区最近 100 次运行中本任务的记录。平台总数与上次成功对比，新增指首次入库，随机抽样可能抽中历史评论。</small>
