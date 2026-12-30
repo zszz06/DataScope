@@ -1548,3 +1548,14 @@ body.mini {
     .task-cell {max-width:265px}
     .folder-row {gap:7px;padding:8px}
 }
+
+.project {overflow-wrap:anywhere}
+.project small {display:block;margin-top:4px}
+.project-counts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.project-counts>div {border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--soft)}
+.project-counts b {font-size:22px;font-weight:600}
+.project-files,.project-list {overflow:auto;max-height:180px;margin-top:6px}
+.project-files .line {padding:5px 0}
+.project-list {max-height:52vh}
+.project-list .grow {min-width:0}
+button.danger {color:var(--red)}

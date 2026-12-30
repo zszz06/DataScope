@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from .projects import TRASH
 from .store import Store
 
 
@@ -43,6 +44,7 @@ class TaskLibrary:
             or folder.resolve().parent != self.root
             or (folder.exists() and not folder.is_dir())
             or (folder / "data.sqlite3").exists()
+            or (folder / TRASH).exists()
         ):
             raise ValueError("分组目录不可用或已是独立工作区，请更换名称。")
         return folder
@@ -61,7 +63,7 @@ class TaskLibrary:
     def folders(self):
         # One optional subject level. Never descend inside a workspace.
         for top in self.directories(self.root):
-            if (top / "data.sqlite3").exists():
+            if (top / "data.sqlite3").exists() or (top / TRASH).exists():
                 yield top, ""
             else:
                 try:

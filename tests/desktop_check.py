@@ -250,8 +250,47 @@ SCRIPT = """
     if (taskGroupName()!=='') throw Error('Manual selection reset')
     if (sourceIdentity('https://www.bilibili.com/opus/111?ref=abc')!==sourceIdentity('https://t.bilibili.com/111')) throw Error('Dynamic identity')
     closePop()
+    await manageProject(0)
+    if (!$('deleteProject') || !$('pop').innerText.includes('管理项目') || projectView.comments!==3)
+        throw Error('Project inventory')
+    $('deleteProject').click()
+    if (!$('confirmProject') || !$('pop').innerText.includes('移入项目回收站')) throw Error('Project confirmation')
+    closePop()
+    if ((await rpc('projectTrash')).length || s.db.length!==3) throw Error('Cancelled deletion')
+    await manageProject(0)
+    $('deleteProject').click()
+    await removeProject($('confirmProject'))
+    if (taskLibrary.length || s.db.length || !document.querySelector('[data-trash]'))
+        throw Error('Project still visible')
+    await projectTrash()
+    if (recycled.length!==1 || !document.querySelector('[data-restore]')) throw Error('Project missing from trash')
+    document.querySelector('[data-purge]').click()
+    if (!$('purgeProject') || !$('pop').innerText.includes('无法撤销')) throw Error('Permanent deletion warning')
+    await projectTrash()
+    await restoreProject(document.querySelector('[data-restore]'),0)
+    if ((await rpc('projectTrash')).length || taskLibrary.length!==1) throw Error('Project restore')
     await switchTask(0)
     if (resultId!==0 || tab!==5) throw Error('Task switch')
+    const original=taskLibrary[0].folder
+    await rpc('web',{url:'https://example.org/',name:'临时删除验证',forceNew:true,selector:'.web'})
+    await sync()
+    go(1)
+    if (!await rpc('export',{name:'图表.html',body:'<html>test</html>'})) throw Error('Export registration')
+    const disposable=taskLibrary.findIndex(t=>t.active)
+    if (disposable<0 || taskLibrary[disposable].folder===original) throw Error('Project isolation')
+    await manageProject(disposable)
+    if (projectView.linked.join()!=='图表.html') throw Error('Linked chart')
+    $('deleteProject').click()
+    await removeProject($('confirmProject'))
+    await projectTrash()
+    if(recycled.length!==1 || recycled[0].files.join()!=='图表.html') throw Error('Chart not recycled')
+    document.querySelector('[data-purge]').click()
+    $('purgeProject').click()
+    for(let n=0;n<100 && $('purgeProject');n++) await new Promise(resolve=>setTimeout(resolve,30))
+    if ($('purgeProject') || (await rpc('projectTrash')).length || taskLibrary.length!==1 ||
+        taskLibrary[0].folder!==original) throw Error('Project purge or isolation')
+    closePop()
+    await switchTask(0)
     const views=JSON.parse(checkViews())
     for(let i=0;i<10;i++){
         go(i)
@@ -310,10 +349,17 @@ def main():
             ) as refresh,
             patch("datascope.app.QDesktopServices.openUrl", return_value=True) as opened,
             patch("datascope.app.QApplication.clipboard") as clipboard,
+            patch(
+                "datascope.app.QFileDialog.getSaveFileName",
+                side_effect=lambda _w, _t, name: (name, ""),
+            ) as save_dialog,
         ):
             status = app.exec()
             if not status:
-                fetch.assert_called_once()
+                assert fetch.call_count == 2
+                save_dialog.assert_called_once()
+                assert not list(base.rglob("图表.html"))
+                assert w.page().backgroundColor().name() == "#1b2330"
                 refresh.assert_called_once()
                 opened.assert_called_once()
                 assert opened.call_args.args[0].toString() == "https://example.org/"

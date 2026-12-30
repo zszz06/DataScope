@@ -10,16 +10,25 @@ from datascope.bilibili import bili_url
 from datascope.service import Service
 
 # isort: split
-from PySide6.QtCore import Property, QObject, QStandardPaths, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtCore import Property, QObject, QStandardPaths, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QSystemTrayIcon,
+    QWidget,
+)
 
 from datascope.covers import cover_data
 from datascope.login_storage import local_data
 from datascope.opus_reader import OpusReader
+from datascope.projects import record_export
 from datascope.video_reader import VideoSession
 
 WEB = Path(__file__).parent / "web"
@@ -59,6 +68,7 @@ class Bridge(QObject):
         self.service = service
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.images = ThreadPoolExecutor(max_workers=1)
+        self.pdf_stores = {}
         self.cache = local_data() / "Covers"
         self.monitor = QTimer(self)
         self.monitor.timeout.connect(self.poll)
@@ -91,6 +101,21 @@ class Bridge(QObject):
     @Property(bool, constant=True)
     def openCloud(self):
         return self.window.open_cloud
+
+    @Slot(bool)
+    def surfaceTheme(self, dark):
+        self.window.set_surface_theme(dark)
+
+    @Slot(int, int)
+    def viewportReady(self, width, height):
+        # Chromium rounds CSS pixels independently at fractional Windows scaling.
+        if (
+            self.window.transition.isActive()
+            and abs(width - self.window.width()) <= 2
+            and abs(height - self.window.height()) <= 2
+        ):
+            # Let the submitted frame reach Qt's compositor before releasing the cover.
+            self.window.transition.start(24)
 
     @Slot(int, str, str)
     def request(self, num, op, raw):
@@ -161,7 +186,9 @@ class Bridge(QObject):
                 else Path(self.service.config["workspace"])
             )
             try:
-                if p.get("group"):
+                if p.get("folder"):
+                    target = self.service.library.resolve(p["folder"])
+                elif p.get("group"):
                     target = self.service.library.destination(p["group"])
                 elif p.get("root"):
                     target.mkdir(exist_ok=True, parents=True)
@@ -193,16 +220,24 @@ class Bridge(QObject):
                 if Path(name).suffix.lower() not in (".json", ".md", ".csv", ".html"):
                     self.answer.emit(num, '{"error":"文件格式不支持"}')
                     return
+                store = self.service.store
+                if store:
+                    name = str(store.folder / name)
                 path = QFileDialog.getSaveFileName(self.window, "另存为", name)[0]
+                p["store"] = store
             if not path:
                 self.answer.emit(num, '{"cancel":true}')
                 return
             p["path"] = path
         if op == "print":
             path = QFileDialog.getSaveFileName(
-                self.window, "导出 PDF", "DataScope.pdf", "PDF (*.pdf)"
+                self.window,
+                "导出 PDF",
+                str(Path(self.service.config["workspace"]) / "DataScope.pdf"),
+                "PDF (*.pdf)",
             )[0]
             if path:
+                self.pdf_stores[Path(path)] = self.service.store
                 self.window.page().printToPdf(path)
             self.answer.emit(num, "{}")
             return
@@ -213,8 +248,9 @@ class Bridge(QObject):
             if op == "cover":
                 value = cover_data(self.cache, p.get("bvid"), p.get("pic"))
             elif op == "export":
-                Path(p["path"]).write_text(p["body"], encoding="utf-8", newline="")
-                value = True
+                path = Path(p["path"])
+                path.write_text(p["body"], encoding="utf-8", newline="")
+                value = record_export(p["store"], path)
             else:
                 value = self.service.call(op, p)
             reply = json.dumps({"result": value}, ensure_ascii=False)
@@ -223,7 +259,7 @@ class Bridge(QObject):
         self.answer.emit(num, reply)
 
 
-class Window(QWebEngineView):
+class Window(QWidget):
     def __init__(self, service, open_results=False, open_cloud=False, open_tasks=False):
         super().__init__()
         self.open_results = open_results
@@ -234,8 +270,22 @@ class Window(QWebEngineView):
         self.resize(1310, 855)
         self.setMinimumSize(810, 560)
         self.setWindowIcon(QIcon(str(WEB / "icon.svg")))
-        self.setPage(Page(self))
-        self.settings().setAttribute(
+        self.view = QWebEngineView(self)
+        self.view.setPage(Page(self))
+        self.view.setGeometry(self.rect())
+        self.setFocusProxy(self.view)
+        self.setAutoFillBackground(True)
+        self.set_surface_theme(service.config.get("theme") == "深色")
+        self._expanded = False
+        self.freeze = QLabel(self)
+        self.freeze.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.freeze.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.freeze.setAutoFillBackground(True)
+        self.freeze.hide()
+        self.transition = QTimer(self)
+        self.transition.setSingleShot(True)
+        self.transition.timeout.connect(self.finish_transition)
+        self.view.settings().setAttribute(
             QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False
         )
         self.channel = QWebChannel(self.page())
@@ -249,9 +299,48 @@ class Window(QWebEngineView):
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.restore)
         self.page().pdfPrintingFinished.connect(self.print_finished)
-        self.load(QUrl.fromLocalFile(str(WEB / "index.html")))
+        self.view.load(QUrl.fromLocalFile(str(WEB / "index.html")))
+
+    def page(self):
+        return self.view.page()
+
+    def set_surface_theme(self, dark):
+        color = QColor("#1b2330" if dark else "#f3f6fb")
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, color)
+        self.setPalette(palette)
+        self.page().setBackgroundColor(color)
+
+    def resizeEvent(self, event):
+        # Keep the existing web surface intact until the new viewport is composed.
+        # Ordinary dragging must not trigger readbacks. Only keep one frame in RAM.
+        expanded = self.isMaximized() or self.isFullScreen()
+        if (
+            expanded != self._expanded
+            and event.oldSize().isValid()
+            and self.view.isVisible()
+            and not self.isMinimized()
+        ):
+            if self.freeze.isHidden():
+                self.freeze.setPixmap(self.view.grab())
+            self.freeze.setGeometry(self.rect())
+            self.freeze.raise_()
+            self.freeze.show()
+            self.transition.start(250)
+        self._expanded = expanded
+        self.view.setGeometry(self.rect())
+        super().resizeEvent(event)
+
+    def finish_transition(self):
+        if not self.freeze.isHidden():
+            self.transition.stop()
+            self.freeze.hide()
+            self.freeze.clear()
 
     def print_finished(self, path, ok):
+        store = self.bridge.pdf_stores.pop(Path(path), None)
+        if ok and store:
+            self.bridge.executor.submit(record_export, store, path)
         QMessageBox.information(self, "PDF", "导出成功" if ok else "导出失败")
 
     def restore(self, *args):

@@ -13,6 +13,7 @@ import httpx
 from . import __version__
 from .bilibili import SHORT, VIDEO, bili_url, collect_bili, expand_pool, fetch_replies, video_thread
 from .library import TaskLibrary
+from .projects import inspect_project, recover_or_purge, recycle, trash_list
 from .sampling import options, sample, strata
 from .sources import CST, fetch, now
 from .store import Store
@@ -107,6 +108,7 @@ class Service:
         self.preview = None
         self.store = None
         self.video_fetch = None
+        self.project_preview = None
         path = Path(self.config["workspace"])
         default_root = (
             path.parent
@@ -224,6 +226,35 @@ class Service:
         self.activate(workspace)
         return result
 
+    def remove_project(self, p):
+        preview, self.project_preview = self.project_preview, None
+        if not preview or preview[0] != p.get("ticket"):
+            raise ValueError("请重新确认需要删除的项目。")
+        _, relative, previous = preview
+        folder = self.library.resolve(relative)
+        if previous != inspect_project(folder):
+            raise ValueError("项目内容发生变化，请重新确认。")
+        active = self.store is not None and self.store.folder == folder
+        if active:
+            home = Store(self.base / "项目主页")
+            self.config["workspace"] = str(home.folder)
+            try:
+                self.preferences()
+            except Exception:
+                self.config["workspace"] = str(folder)
+                raise
+        try:
+            recycle(folder, previous, p.get("files", []))
+        except Exception:
+            if active:
+                self.config["workspace"] = str(folder)
+                self.preferences()
+            raise
+        if active:
+            self.store = home
+        self.preview = None
+        return True
+
     def call(self, op, p):
         db = self.store
         if self.preview and time.monotonic() > self.preview.expires:
@@ -232,6 +263,23 @@ class Service:
             self.config.update({k: p[k] for k in ["theme", "tray", "ai"] if k in p})
             self.preferences()
             return True
+        if op == "projectInfo":
+            folder = self.library.resolve(p["folder"])
+            data = inspect_project(folder)
+            ticket = uuid.uuid4().hex
+            self.project_preview = (ticket, p["folder"], data)
+            return {
+                **data,
+                "linked": sorted(data["linked"]),
+                "optional": sorted(data["optional"]),
+                "ticket": ticket,
+            }
+        if op == "removeProject":
+            return self.remove_project(p)
+        if op == "projectTrash":
+            return trash_list(self.library)
+        if op in ("restoreProject", "purgeProject"):
+            return recover_or_purge(self.library, p["id"], purge=op == "purgeProject")
         if op == "switchTask":
             workspace = Store(self.library.resolve(p["folder"]))
             workspace.snapshot()

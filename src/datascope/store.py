@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .analysis import LABELS, analyze, sentiment, terms
 from .bilibili import AccessDenied, collect_bili, expand_pool, fetch_replies
+from .projects import TRASH
 from .sampling import options, sample, strata, weight
 from .sources import CST, fetch, normalize, now, read_payload
 from .wordcloud import cloud_terms
@@ -46,7 +47,9 @@ class Store:
         self.folder = Path(folder).expanduser().resolve()
         self.folder.mkdir(exist_ok=True, parents=True)
         self.path = self.folder / "data.sqlite3"
-        with self.connect() as db:
+        if (self.folder / TRASH).exists():
+            raise ValueError("项目已移入回收站，请先还原。")
+        with self.connect(create=True) as db:
             if db.execute("pragma user_version").fetchone()[0] > 1:
                 raise ValueError("数据库版本过高")
             db.executescript(SCHEMA)
@@ -61,8 +64,10 @@ class Store:
                 AND NOT EXISTS (SELECT 1 FROM observations WHERE observations.task=captures.task)""")
 
     @contextmanager
-    def connect(self):
-        with closing(sqlite3.connect(self.path, timeout=12)) as db, db:
+    def connect(self, *, create=False):
+        # A stale window must never recreate a project deleted by another instance.
+        uri = self.path.as_uri() + ("?mode=rwc" if create else "?mode=rw")
+        with closing(sqlite3.connect(uri, uri=True, timeout=12)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             yield db

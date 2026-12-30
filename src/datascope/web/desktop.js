@@ -48,6 +48,7 @@ async function sync(beforeRender) {
     for (let c of s.charts)
         if (c.ids) c.ids = new Set(c.ids)
     document.body.classList.toggle('dark', config.theme === '深色' || config.theme === '跟随系统' && matchMedia('(prefers-color-scheme:dark)').matches)
+    bridge.surfaceTheme(document.body.classList.contains('dark'))
     beforeRender?.()
     render()
 }
@@ -91,6 +92,11 @@ async function refreshAnalysis(button) {
 
 new QWebChannel(qt.webChannelTransport, async channel => {
     bridge = channel.objects.desktop;
+    // A second animation frame lets Chromium submit the resized layout first.
+    window.addEventListener('resize', () => {
+        requestAnimationFrame(() => requestAnimationFrame(() =>
+            bridge.viewportReady(innerWidth, innerHeight)))
+    })
     bridge.answer.connect((id, raw) => {
         let p = pending.get(id);
         pending.delete(id);
@@ -161,7 +167,7 @@ function saveFile(name, body) {
     rpc('export', {
         name,
         body
-    }).then(() => toast('已导出文件'))
+    }).then(linked => toast(linked?'已导出并关联当前项目':'已另存独立副本'))
 }
 async function saveState(key) {
     await rpc('save', {
@@ -570,7 +576,7 @@ function taskFolders() {
             return `<div class="folder-row ${t.active?'current':''}" onclick="if(!event.target.closest('button'))switchTask(${i})">
             ${taskArt(t,tile(sourceURL(t)?'Globe':'Database'))}<div class="grow"><button class="bare folder-title" onclick="switchTask(${i})"><span class="ellipsis">${esc(t.name)}</span></button>
             <small class="ellipsis">${t.url.includes('/video/')?'B 站视频':sourceIdentity(t.url).startsWith('opus:')?'B 站动态':esc(t.type)}　·　累计 ${N(t.count)} 条${t.folder.split('/').pop()!==t.name?'　·　'+esc(t.folder.split('/').pop()):''}</small>${sourceLine(t)}</div>
-            ${t.active?pill('当前'):''}${ib('ChevronRight',`switchTask(${i})`,'打开任务')}</div>`
+            ${t.active?pill('当前'):''}${t.type==='旧工作区'?'':B('管理','',`manageProject(${i})`,'link','data-project title="管理项目"')}${ib('ChevronRight',`switchTask(${i})`,'打开任务')}</div>`
         }).join('')
         const first=ids[0]
         return `<section class="task-group"><div class="group-head">
@@ -581,13 +587,13 @@ function taskFolders() {
             <div class="group-rows" ${current||groups.size===1?'':'hidden'}>${rows}</div></section>`
     }).join('')
     return `<div class="stack">
-        <div class="between"><b>任务总目录</b><div class="tools">${B('打开目录','FolderOpen',"rpc('openFolder',{root:true})",'link')}${B('更改目录','','chooseFolder(\'root\')','link')}</div></div>
+        <div class="between"><b>项目总目录</b><div class="tools">${B('项目回收站','Trash2','projectTrash()','link','data-trash')}${B('打开目录','FolderOpen',"rpc('openFolder',{root:true})",'link')}${B('更改目录','','chooseFolder(\'root\')','link')}</div></div>
         <div class="mono">${esc(config.taskRoot)}</div>
         <div class="folder-list">${list||empty('新任务将在此目录下创建独立文件夹')}</div>
         <small>切换后仅当前工作区的定时采集继续运行。更改总目录不会移动原有文件。</small></div>`
 }
 function workspace() {
-    modal('任务工作区',taskFolders()+`<div class="actions">${B('打开其他数据库','FolderOpen',`chooseFolder('open')`)}${B('新建采集','Plus','newTask()','primary')}</div>`,true)
+    modal('项目管理',taskFolders()+`<div class="actions">${B('打开其他数据库','FolderOpen',`chooseFolder('open')`)}${B('新建采集','Plus','newTask()','primary')}</div>`,true)
 }
 
 async function switchTask(index) {
